@@ -10,6 +10,32 @@ type Model = { provider: string; id: string; namespaced: string; displayName?: s
 
 export type Inventory = { providers: Provider[]; presets: Preset[]; oauth: string[]; models: Model[] };
 
+/** Names for sign-in providers the engine lists only by id. */
+const KNOWN_NAMES: Record<string, string> = {
+  "github-copilot": "GitHub Copilot", "google-antigravity": "Google Antigravity", "meta-muse": "Meta Muse",
+  devin: "Devin", kiro: "Kiro", cursor: "Cursor", zed: "Zed", xai: "xAI", kimi: "Kimi", nous: "Nous Portal",
+};
+
+/** A readable form of a bare id: "some-provider" becomes "Some Provider". */
+function readableId(id: string) {
+  return id.split(/[-_]+/).filter(Boolean).map(word => word === "ai" ? "AI" : word[0].toUpperCase() + word.slice(1)).join(" ") || id;
+}
+
+/** A provider's name as people know it. The list already says how each one connects, so a label's
+ *  "- Auth", "- API", "(API key)" or "(local)" is dropped. A name the owner chose stays as typed. */
+export function providerDisplayName(preset: Pick<Preset, "id" | "label">) {
+  const label = preset.label?.trim();
+  if (!label || label === preset.id) return KNOWN_NAMES[preset.id] ?? preset.id;
+  return label.replace(/\s+[-–—]\s+(Auth|API)$/i, "").replace(/\s+\((API key|local)\)$/i, "") || label;
+}
+
+/** The name people know for a provider the server names by its engine name ("openrouter"): its preset's
+ *  label ("OpenRouter"), a known sign-in provider's name, or the name as the owner typed it. */
+export function providerLabelFrom(presets: Array<Pick<Preset, "id" | "label" | "oauthProvider">>, name: string) {
+  const preset = presets.find(row => (row.oauthProvider || row.id) === name) ?? presets.find(row => row.id === name);
+  return preset ? providerDisplayName(preset) : KNOWN_NAMES[name] ?? name;
+}
+
 export async function inventory(): Promise<Inventory> {
   const [providers, choices, oauth, models] = await Promise.all([
     api.get<Provider[]>("/api/connections/providers"),
@@ -19,9 +45,10 @@ export async function inventory(): Promise<Inventory> {
   ]);
   const presets = [...choices.providers];
   for (const id of oauth.providers) if (!presets.some(row => row.oauthProvider === id))
-    presets.push({ id, label: id, adapter: "", baseUrl: "", auth: "oauth", oauthProvider: id });
+    presets.push({ id, label: KNOWN_NAMES[id] ?? readableId(id), adapter: "", baseUrl: "", auth: "oauth", oauthProvider: id });
   for (const provider of providers) if (!presets.some(row => row.id === provider.name || row.oauthProvider === provider.name))
     presets.push({ id: provider.name, label: provider.name, adapter: provider.adapter, baseUrl: provider.baseUrl, auth: "key" });
+  for (const preset of presets) preset.label = providerDisplayName(preset);
   await Promise.all(providers.map(async provider => {
     const preset = presets.find(row => (row.oauthProvider || row.id) === provider.name);
     if (preset?.auth === "forward" || preset?.auth === "oauth") {

@@ -15,6 +15,7 @@ function provider(providerId: string, available: boolean, suffix = "model") {
     contextWindow: 128_000,
     maxOutput: 8_192,
     available,
+    accounts: available ? [{ id: `${providerId}-account`, nickname: "Personal" }] : [],
   };
 }
 
@@ -70,6 +71,8 @@ type Entry = {
   modelIconKey: null;
   creator: string;
   providerId: string;
+  providerAccountId: string | null;
+  providerAccountNickname: string | null;
   providerName: string;
   providerIconKey: null;
   rawModelId: string;
@@ -94,8 +97,9 @@ type Group = {
   entries: Entry[];
 };
 
-function fixtureEntry(groupId: string, catalogModel = alpha, providerModelKey = alpha.providers[0].providerModelKey): Entry {
+function fixtureEntry(groupId: string, catalogModel = alpha, providerModelKey = alpha.providers[0].providerModelKey, providerAccountId?: string): Entry {
   const route = catalogModel.providers.find((candidate) => candidate.providerModelKey === providerModelKey)!;
+  const account = route.accounts.find((candidate) => candidate.id === providerAccountId) ?? route.accounts[0];
   return {
     id: `entry-${groupId}-${catalogModel.id.replaceAll("/", "-")}`,
     groupId,
@@ -107,6 +111,8 @@ function fixtureEntry(groupId: string, catalogModel = alpha, providerModelKey = 
     modelIconKey: null,
     creator: catalogModel.creator,
     providerId: route.providerId,
+    providerAccountId: account.id,
+    providerAccountNickname: account.nickname,
     providerName: route.providerName,
     providerIconKey: null,
     rawModelId: route.rawModelId,
@@ -207,6 +213,7 @@ async function mockGroupsApi(page: Page) {
       return route.fulfill({ json: groups.map((group) => ({
         ...group,
         entries: undefined,
+        previewEntries: group.entries.slice(0, 3),
         entryCount: group.entries.length,
         enabledEntryCount: group.entries.filter((entry) => entry.enabled).length,
       })) });
@@ -250,9 +257,9 @@ async function mockGroupsApi(page: Page) {
     if (entries && request.method() === "POST") {
       const id = decodeURIComponent(entries[1]);
       const group = groups.find((candidate) => candidate.id === id)!;
-      const body = request.postDataJSON() as { catalogEntityId: string; providerModelKey: string };
+      const body = request.postDataJSON() as { catalogEntityId: string; providerModelKey: string; providerAccountId?: string };
       const catalogModel = allModels.find((candidate) => candidate.id === body.catalogEntityId)!;
-      const entry = fixtureEntry(id, catalogModel, body.providerModelKey);
+      const entry = fixtureEntry(id, catalogModel, body.providerModelKey, body.providerAccountId);
       group.entries.push(entry);
       applyRoles(group);
       mutations.push({ method: "POST", path: url.pathname, body });
@@ -270,7 +277,7 @@ async function mockGroupsApi(page: Page) {
         mutations.push({ method: "DELETE", path: url.pathname, body: null });
         return route.fulfill({ json: { deleted: true } });
       }
-      const body = request.postDataJSON() as { providerModelKey?: string; alias?: string | null; enabled?: boolean };
+      const body = request.postDataJSON() as { providerModelKey?: string; providerAccountId?: string; alias?: string | null; enabled?: boolean };
       if (body.providerModelKey) {
         const catalogModel = allModels.find((candidate) => candidate.id === entry.catalogEntityId)!;
         const providerRoute = catalogModel.providers.find((candidate) => candidate.providerModelKey === body.providerModelKey)!;
@@ -278,6 +285,7 @@ async function mockGroupsApi(page: Page) {
         entry.providerId = providerRoute.providerId;
         entry.providerName = providerRoute.providerName;
         entry.rawModelId = providerRoute.rawModelId;
+        entry.providerAccountId = body.providerAccountId ?? providerRoute.accounts[0].id;
       }
       if ("alias" in body) entry.alias = body.alias ?? null;
       if ("enabled" in body) entry.enabled = body.enabled!;
@@ -307,6 +315,11 @@ async function mockGroupsApi(page: Page) {
   return { groups, catalogRequests, mutations };
 }
 
+/** A provider choice in the group popover names the provider's model route and the account it uses. */
+function routeValue(providerModelKey: string, providerAccountId: string) {
+  return `${providerModelKey}\u0000${providerAccountId}`;
+}
+
 function latestCatalogRequest(requests: URL[]) {
   return requests[requests.length - 1];
 }
@@ -316,7 +329,7 @@ test("Models defaults to added-provider availability and stars follow only the d
   await page.goto("/models");
 
   await expect(page.getByRole("heading", { name: "Models" })).toBeVisible();
-  await expect(page.getByText("2 models available from your added providers")).toBeVisible();
+  await expect(page.getByText("2 models from your providers", { exact: true })).toBeVisible();
   expect(latestCatalogRequest(fixture.catalogRequests).searchParams.get("availability")).toBe("available");
   expect(latestCatalogRequest(fixture.catalogRequests).searchParams.get("sort")).toBe("recommended");
   await expect(page.getByLabel("Instance")).toHaveCount(0);
@@ -324,7 +337,7 @@ test("Models defaults to added-provider availability and stars follow only the d
   await expect(page.getByRole("link", { name: "Gamma Human Name" })).toHaveCount(0);
 
   const alphaStar = page.getByRole("button", { name: /Manage Alpha Human Name in Default Picks/ });
-  const betaStar = page.getByRole("button", { name: /Add Beta Human Name in a model group/ });
+  const betaStar = page.getByRole("button", { name: /Add Beta Human Name to a model group/ });
   await expect(alphaStar).toHaveAttribute("aria-pressed", "true");
   await expect(betaStar).toHaveAttribute("aria-pressed", "false");
 
@@ -350,29 +363,31 @@ test("star popover always confirms exact group and provider routes", async ({ pa
   await expect(popover.getByRole("option", { name: "Provider A" })).toHaveCount(1);
   await expect(popover.getByRole("option", { name: "Provider B" })).toHaveCount(1);
 
-  await popover.getByLabel("Provider").selectOption("provider-b-beta-key");
-  await popover.getByRole("button", { name: "Add to group" }).click();
+  await popover.getByLabel("Provider").selectOption({ label: "Provider B, Personal" });
+  await popover.getByRole("button", { name: "OK", exact: true }).click();
   const managedBetaStar = page.getByRole("button", { name: /Manage Beta Human Name in Default Picks/ });
   await expect(managedBetaStar).toHaveAttribute("aria-pressed", "true");
   await expect(managedBetaStar).toBeFocused();
   expect(fixture.mutations.find((mutation) => mutation.method === "POST" && mutation.path.includes("/entries"))?.body).toEqual({
     catalogEntityId: "model/beta",
     providerModelKey: "provider-b-beta-key",
+    providerAccountId: "provider-b-account",
   });
 
   await managedBetaStar.click();
-  await expect(popover.getByLabel("Provider")).toHaveValue("provider-b-beta-key");
-  await popover.getByLabel("Provider").selectOption("provider-a-beta-key");
-  await popover.getByRole("button", { name: "Update provider" }).click();
-  expect(fixture.mutations.some((mutation) => mutation.method === "PUT"
-    && JSON.stringify(mutation.body) === JSON.stringify({ providerModelKey: "provider-a-beta-key" }))).toBe(true);
+  await expect(popover.getByLabel("Provider")).toHaveValue(routeValue("provider-b-beta-key", "provider-b-account"));
+  await popover.getByLabel("Provider").selectOption({ label: "Provider A, Personal" });
+  await popover.getByRole("button", { name: "OK", exact: true }).click();
+  await expect.poll(() => fixture.mutations.some((mutation) => mutation.method === "PUT"
+    && JSON.stringify(mutation.body) === JSON.stringify({ providerModelKey: "provider-a-beta-key", providerAccountId: "provider-a-account" }))).toBe(true);
 
   const alphaStar = page.getByRole("button", { name: /Manage Alpha Human Name/ });
   await alphaStar.click();
   const alphaPopover = page.getByRole("dialog", { name: "Place Alpha Human Name in a group" });
   await alphaPopover.getByLabel("Group", { exact: true }).selectOption("group/secondary");
-  await expect(alphaPopover.getByLabel("Provider")).toHaveValue("provider-a-alpha-key");
-  await alphaPopover.getByRole("button", { name: "Add to group" }).click();
+  await expect(alphaPopover.getByLabel("Provider")).toHaveValue(routeValue("provider-a-alpha-key", "provider-a-account"));
+  await alphaPopover.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(alphaPopover).toBeHidden();
   await expect(alphaStar).toHaveAttribute("aria-pressed", "true");
   expect(fixture.groups.find((group) => group.id === "group/secondary")?.entries).toHaveLength(1);
 });
@@ -381,13 +396,13 @@ test("dedicated group page lists recommended models, searches, adds exact routes
   const fixture = await mockGroupsApi(page);
   await page.goto("/groups");
   await expect(page.getByRole("heading", { name: "Model Groups" })).toBeVisible();
-  await page.getByRole("link", { name: "Open group" }).nth(1).click();
+  await page.getByRole("link", { name: "Open Secondary Picks" }).click();
   await expect(page).toHaveURL(/\/groups\/group%2Fsecondary$/);
   await expect(page.getByRole("heading", { name: "Secondary Picks" })).toBeVisible();
 
   await page.getByRole("button", { name: "Add model" }).first().click();
   const picker = page.getByRole("dialog", { name: "Add model" });
-  const choices = picker.locator(".group-model-results > button");
+  const choices = picker.getByRole("button", { name: /Human Name/ });
   await expect(choices).toHaveCount(2);
   await expect(choices.nth(0)).toContainText("Alpha Human Name");
   await expect(choices.nth(1)).toContainText("Beta Human Name");
@@ -403,19 +418,27 @@ test("dedicated group page lists recommended models, searches, adds exact routes
 
   await choices.first().click();
   const providerStep = page.getByRole("dialog", { name: "Choose provider for Beta Human Name" });
-  await providerStep.getByLabel("Provider").selectOption("provider-b-beta-key");
+  await providerStep.getByLabel("Provider route").selectOption("provider-b-beta-key");
+  await expect(providerStep.getByLabel("Account")).toHaveValue("provider-b-account");
   await providerStep.getByRole("button", { name: "Add to group" }).click();
-  await expect(page.locator(".group-entry-table tbody tr").filter({ hasText: "Beta Human Name" })).toBeVisible();
-  await expect(page.getByText("big", { exact: true })).toBeVisible();
+  const betaEntry = page.getByRole("listitem").filter({ hasText: "Beta Human Name" });
+  await expect(betaEntry).toContainText("Provider B");
+  await expect(betaEntry.getByText("big", { exact: true })).toBeVisible();
+  expect(fixture.mutations.find((mutation) => mutation.method === "POST" && mutation.path.includes("/entries"))?.body).toMatchObject({
+    catalogEntityId: "model/beta",
+    providerModelKey: "provider-b-beta-key",
+    providerAccountId: "provider-b-account",
+  });
 
   await page.getByRole("button", { name: "Change provider" }).click();
   const changeProvider = page.getByRole("dialog", { name: "Provider for Beta Human Name" });
-  await changeProvider.getByLabel("Provider").selectOption("provider-a-beta-key");
+  await changeProvider.getByLabel("Provider").selectOption({ label: "Provider A, Personal, provider-a/beta" });
   await changeProvider.getByRole("button", { name: "Update provider" }).click();
-  await expect(page.locator(".group-entry-table tbody tr").filter({ hasText: "Provider A" })).toBeVisible();
+  await expect(changeProvider).toBeHidden();
+  await expect(betaEntry).toContainText("Provider A");
 
   await page.getByRole("button", { name: "Set as default" }).click();
-  await expect(page.getByText("★ Default")).toBeVisible();
+  await expect(page.getByText("Default group", { exact: true })).toBeVisible();
   expect(fixture.groups.find((group) => group.id === "group/secondary")?.isDefault).toBe(true);
 });
 

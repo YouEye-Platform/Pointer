@@ -579,6 +579,20 @@ describe("safe upstream diagnostics", () => {
     ).toBe(false);
   });
 
+  test("reads a reset time whose offset has no colon", () => {
+    const resetAt = (value: string) =>
+      extractAllowlistedUpstreamMetadata({ "x-ratelimit-reset-at": value })
+        .rateLimitResetAt;
+    expect(resetAt("2026-07-17T12:00:00+05")).toBe("2026-07-17T12:00:00+05:00");
+    expect(resetAt("2026-07-17T12:00:00.250-0330")).toBe(
+      "2026-07-17T12:00:00.250-03:30",
+    );
+    expect(resetAt("2026-07-17T12:00:00+05:30")).toBe("2026-07-17T12:00:00+05:30");
+    expect(resetAt("2026-07-17T12:00:00Z")).toBe("2026-07-17T12:00:00Z");
+    expect(resetAt("2026-07-17 12:00+05")).toBeNull();
+    expect(resetAt("soon")).toBeNull();
+  });
+
   test("builds a bounded schema that cannot carry headers, bodies, or URLs", () => {
     const diagnostic = createSafeUpstreamDiagnostic({
       requestId: "ptrreq_12345678",

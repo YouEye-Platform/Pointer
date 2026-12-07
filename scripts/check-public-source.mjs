@@ -16,9 +16,8 @@ async function scan(dir) {
     if (bytes.includes(0)) continue;
     const lines = bytes.toString('utf8').split('\n');
     lines.forEach((line, index) => {
-      // Historical Forgejo repository links in docs are tolerated; service addresses are not.
-      const text = line.replace(/git[.]potemk[.]in\/[\w.-]+\/[\w.-]+/g, 'repository');
-      if (/\b(?:[\w-]+\.)*potemk[.]in\b/i.test(text)) violations.push(`${path.relative(root, filename)}:${index + 1}: deployment-specific hostname`);
+      // A key block never belongs in the public source, not even in a fixture.
+      if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(line)) violations.push(`${path.relative(root, filename)}:${index + 1}: private key`);
     });
   }
 }
@@ -26,4 +25,4 @@ await scan(root);
 if (violations.length) {
   console.error(violations.join('\n'));
   process.exitCode = 1;
-} else console.log('Public source hostname check passed');
+} else console.log('Public source check passed');

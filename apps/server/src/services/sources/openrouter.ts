@@ -13,29 +13,29 @@ import {
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/models";
 const OPENROUTER_LICENSE = "Public API; model metadata and pricing redistributed with source attribution";
 
-const modelSchema = z.object({
+const modelSchema = z.looseObject({
   id: z.string().min(1),
   canonical_slug: z.string().nullable().optional(),
   created: z.number().int().positive().nullable().optional(),
   name: z.string().min(1).optional(),
   description: z.string().nullable().optional(),
   context_length: z.number().int().positive().nullable().optional(),
-  architecture: z.object({
+  architecture: z.looseObject({
     input_modalities: z.array(z.string()).optional(),
     output_modalities: z.array(z.string()).optional(),
-  }).passthrough().optional(),
-  pricing: z.object({
+  }).optional(),
+  pricing: z.looseObject({
     prompt: z.union([z.string(), z.number()]).nullable().optional(),
     completion: z.union([z.string(), z.number()]).nullable().optional(),
     input_cache_read: z.union([z.string(), z.number()]).nullable().optional(),
     input_cache_write: z.union([z.string(), z.number()]).nullable().optional(),
-  }).passthrough().optional(),
+  }).optional(),
   supported_parameters: z.array(z.string()).optional(),
-  top_provider: z.object({ max_completion_tokens: z.number().int().positive().nullable().optional() }).passthrough().optional(),
-}).passthrough();
+  top_provider: z.looseObject({ max_completion_tokens: z.number().int().positive().nullable().optional() }).optional(),
+});
 
 const responseSchema = z.union([
-  z.object({ data: z.array(modelSchema) }).passthrough(),
+  z.looseObject({ data: z.array(modelSchema) }),
   z.array(modelSchema),
 ]);
 

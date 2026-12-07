@@ -22,6 +22,6 @@ try {
  await run(['apps/server/scripts/migrate.ts','--expect-database','pointer_engine_test','--check']);
  // Engine fixture finalizers permanently stop their process-local pool. Keep
  // each runtime lifecycle isolated rather than reviving a stopped pool.
- for(const file of ['apps/server/src/routes/stats.postgres.test.ts','apps/server/src/routes/engine.postgres.test.ts','apps/server/src/routes/engine-failure.postgres.test.ts','apps/server/src/services/engine-receipt.postgres.test.ts'])
+ for(const file of ['apps/server/src/routes/stats.postgres.test.ts','apps/server/src/routes/engine.postgres.test.ts','apps/server/src/routes/media.postgres.test.ts','apps/server/src/routes/engine-failure.postgres.test.ts','apps/server/src/services/engine-receipt.postgres.test.ts'])
    await run(['test','--max-concurrency=1',file]);
 }finally{if(started)command('pg_ctl',['-D',root+'/pg','-m','fast','-w','stop']);rmSync(root,{recursive:true});}

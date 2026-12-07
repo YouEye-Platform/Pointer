@@ -16,14 +16,14 @@ const URLS = {
   edit: "https://raw.githubusercontent.com/Aider-AI/aider/main/aider/website/_data/edit_leaderboard.yml",
 } as const;
 
-const rowSchema = z.object({
+const rowSchema = z.looseObject({
   model: z.string().min(1),
   edit_format: z.string().nullable().optional(),
   pass_rate_1: z.union([z.string(), z.number()]).nullable().optional(),
   pass_rate_2: z.union([z.string(), z.number()]).nullable().optional(),
   seconds_per_case: z.union([z.string(), z.number()]).nullable().optional(),
   total_cost: z.union([z.string(), z.number()]).nullable().optional(),
-}).passthrough();
+});
 
 const numberOrNull = (value: unknown) => {
   if (value === null || value === undefined || value === "") return null;

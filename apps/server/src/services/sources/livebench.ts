@@ -25,7 +25,7 @@ async function parseParquet(bytes: Uint8Array): Promise<unknown[]> {
 }
 
 const rowSchema = z.union([
-  z.object({ model: z.string(), score: z.number(), category: z.string() }).passthrough(),
+  z.looseObject({ model: z.string(), score: z.number(), category: z.string() }),
   z.array(z.unknown()).min(7),
 ]);
 

@@ -14,6 +14,7 @@ import { parseDocument } from "yaml";
 import { fetchProviderModels } from "../providers/model-discovery";
 import { validatePublicHttpsEndpoint } from "../services/custom-endpoint";
 import { z } from "zod";
+import { validationErrorBody } from "../services/validation-errors";
 
 const app = new Hono<{ Variables: { user: AuthUser } }>();
 
@@ -76,7 +77,7 @@ app.get("/manifests", async (c) => {
 app.post("/from-manifest", async (c) => {
   const user = c.get("user");
   const body = fromManifestSchema.safeParse(await c.req.json());
-  if (!body.success) return c.json({ error: body.error.flatten() }, 400);
+  if (!body.success) return c.json(validationErrorBody(body.error), 400);
   const { manifestId, apiKey, label, baseUrl: requestedBaseUrl } = body.data;
 
   const manifests = registry.getAvailableManifests();

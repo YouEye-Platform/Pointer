@@ -70,6 +70,8 @@ async function aggregate(userId: string, since: Date, scope: SQL[] = [], exactRe
       .orderBy(sql`date_trunc('day', ${schema.usageLogs.createdAt})::date`),
     db.select({
       id: schema.usageLogs.id, modelId: schema.usageLogs.modelId, providerId: schema.usageLogs.providerId,
+      // The provider's own name ("openrouter"), not its opaque row id, is what a screen can show.
+      providerName: schema.providers.name,
       providerAccountId: schema.usageLogs.providerAccountId,
       instanceId: schema.usageLogs.instanceId, apiKeyId: schema.usageLogs.apiKeyId, source: schema.usageLogs.source,
       outcome: schema.usageLogs.outcome, statusCode: schema.usageLogs.statusCode,
@@ -79,7 +81,8 @@ async function aggregate(userId: string, since: Date, scope: SQL[] = [], exactRe
       requestId: schema.usageLogs.requestId, upstreamErrorCode: schema.usageLogs.upstreamErrorCode,
       failureReceipt: schema.usageLogs.failureReceipt,
       createdAt: schema.usageLogs.createdAt,
-    }).from(schema.usageLogs).where(where).orderBy(sql`${schema.usageLogs.createdAt} desc`).limit(50),
+    }).from(schema.usageLogs).leftJoin(schema.providers, eq(schema.providers.id, schema.usageLogs.providerId))
+      .where(where).orderBy(sql`${schema.usageLogs.createdAt} desc`).limit(50),
   ]);
 
   const row = totals[0];
@@ -145,6 +148,24 @@ async function usageFilters(c: any, userId: string): Promise<{ conditions: SQL[]
   return { conditions, values };
 }
 
+/** Names people know for the ids a breakdown groups by: a provider's own name, an instance's or a key's
+ *  name, a model's catalogue name. Ids without a name (a raw model id, a removed key) get none. */
+async function usageLabels(group: string, userId: string, ids: string[]): Promise<Map<string, string>> {
+  if (!ids.length) return new Map();
+  const rows = group === "provider"
+    ? await db.select({ id: schema.providers.id, label: schema.providers.name }).from(schema.providers).where(inArray(schema.providers.id, ids))
+    : group === "instance"
+      ? await db.select({ id: schema.instances.id, label: schema.instances.name }).from(schema.instances)
+        .where(and(eq(schema.instances.userId, userId), inArray(schema.instances.id, ids)))
+      : group === "key"
+        ? await db.select({ id: schema.apiKeys.id, label: schema.apiKeys.name }).from(schema.apiKeys)
+          .where(and(eq(schema.apiKeys.userId, userId), inArray(schema.apiKeys.id, ids)))
+        : group === "model"
+          ? await db.select({ id: schema.modelEntities.id, label: schema.modelEntities.preferredName }).from(schema.modelEntities).where(inArray(schema.modelEntities.id, ids))
+          : [];
+  return new Map(rows.map((row) => [row.id, row.label]));
+}
+
 app.get("/breakdown", async (c) => {
   const selected = range(c);
   if (!selected) return c.json({ error: "days must be one of 1, 7, 30, 90" }, 400);
@@ -165,7 +186,8 @@ app.get("/breakdown", async (c) => {
     avgLatency: sql<number | null>`avg(${schema.usageLogs.latencyMs})`,
     avgTtfb: sql<number | null>`avg(${schema.usageLogs.ttfbMs})`,
   }).from(schema.usageLogs).where(and(eq(schema.usageLogs.userId, user.id), gte(schema.usageLogs.createdAt, selected.since), ...filters.conditions)).groupBy(column).orderBy(sql`count(*) desc`).limit(200);
-  return c.json({ days: selected.days, group, filters: filters.values, items: rows.map((row) => ({ ...row, totalCost: numberOrNull(row.totalCost), avgLatency: numberOrNull(row.avgLatency), avgTtfb: numberOrNull(row.avgTtfb), successRate: row.requests ? (row.successful / row.requests) * 100 : null })) });
+  const labels = await usageLabels(group, user.id, rows.map((row) => row.id).filter((id): id is string => Boolean(id)));
+  return c.json({ days: selected.days, group, filters: filters.values, items: rows.map((row) => ({ ...row, label: row.id ? labels.get(row.id) ?? null : null, totalCost: numberOrNull(row.totalCost), avgLatency: numberOrNull(row.avgLatency), avgTtfb: numberOrNull(row.avgTtfb), successRate: row.requests ? (row.successful / row.requests) * 100 : null })) });
 });
 
 app.get("/model/:id", async (c) => scoped(c, "model", c.req.param("id")));

@@ -5,14 +5,39 @@ const root=resolve(import.meta.dirname,'..');
 const locales=['en','ru','es','de','fr'];
 const read=locale=>JSON.parse(readFileSync(resolve(root,'src/messages',`${locale}.json`),'utf8'));
 const english=read('en');
-const placeholders=text=>[...new Set([...text.matchAll(/\{([A-Za-z][A-Za-z0-9_]*)\}/g)].map(match=>match[1]))].sort();
+// "{count, plural, one {# day} other {# days}}": the argument's name and the forms it lists.
+function plurals(text){
+  const blocks=[];
+  for(const head of text.matchAll(/\{([A-Za-z][A-Za-z0-9_]*),\s*plural,/g)){
+    let at=head.index+head[0].length;const forms=[];
+    for(let form;(form=/^\s*(=\d+|[a-z]+)\s*\{/.exec(text.slice(at)));){
+      let end=at+form[0].length,depth=1;
+      for(;end<text.length&&depth;end++)depth+=text[end]==='{'?1:text[end]==='}'?-1:0;
+      if(depth)return null;
+      forms.push(form[1]);at=end;
+    }
+    if(!/^\s*\}/.test(text.slice(at)))return null;
+    blocks.push({name:head[1],forms});
+  }
+  return blocks;
+}
+const placeholders=text=>[...new Set([...text.matchAll(/\{([A-Za-z][A-Za-z0-9_]*)\}/g)].map(match=>match[1]).concat((plurals(text)??[]).map(block=>block.name)))].sort();
 for(const locale of locales){
   new Intl.NumberFormat(locale);
+  const categories=new Intl.PluralRules(locale).resolvedOptions().pluralCategories;
   const messages=read(locale);
   if(JSON.stringify(Object.keys(messages).sort())!==JSON.stringify(Object.keys(english).sort()))throw new Error(`Catalogue keys differ: ${locale}`);
   for(const [key,text]of Object.entries(messages)){
     if(typeof text!=='string'||!text.trim())throw new Error(`Empty message: ${locale}:${key}`);
+    const blocks=plurals(text);
+    if(!blocks)throw new Error(`Malformed plural: ${locale}:${key}`);
     if(JSON.stringify(placeholders(text))!==JSON.stringify(placeholders(english[key])))throw new Error(`Placeholder mismatch: ${locale}:${key}`);
+    // Every form the language has, and no form it lacks: a count always finds its own words.
+    for(const block of blocks){
+      const missing=categories.filter(category=>!block.forms.includes(category));
+      const unknown=block.forms.filter(form=>!form.startsWith('=')&&!categories.includes(form));
+      if(missing.length||unknown.length)throw new Error(`Plural forms: ${locale}:${key} {${block.name}} needs ${categories.join(', ')}${unknown.length?`, not ${unknown.join(', ')}`:''}`);
+    }
   }
 }
 function files(dir){return readdirSync(dir,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?files(resolve(dir,entry.name)):/\.tsx?$/.test(entry.name)?[resolve(dir,entry.name)]:[])}

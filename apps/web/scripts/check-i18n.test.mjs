@@ -45,6 +45,35 @@ test('placeholder drift is rejected', () => {
   const check = fixture(); check.catalogue('ru', messages => ({...messages, 'Hello {name}': 'Привет {other}'}));
   rejects(check.run('check-i18n.mjs'), /Placeholder mismatch: ru/);
 });
+const days = {
+  en: '{count, plural, one {# day} other {# days}}', de: '{count, plural, one {# Tag} other {# Tage}}',
+  es: '{count, plural, one {# día} many {# de días} other {# días}}', fr: '{count, plural, one {# jour} many {# de jours} other {# jours}}',
+  ru: '{count, plural, one {# день} few {# дня} many {# дней} other {# дня}}',
+};
+function pluralFixture() {
+  const check = fixture();
+  for (const locale of Object.keys(days)) check.catalogue(locale, messages => ({...messages, '{count} days': days[locale]}));
+  return check;
+}
+test('plural messages with every form of each language pass', () => {
+  assert.equal(pluralFixture().run('check-i18n.mjs').status, 0);
+});
+test('a plural message missing a form of its language is rejected', () => {
+  const check = pluralFixture(); check.catalogue('ru', messages => ({...messages, '{count} days': '{count, plural, one {# день} other {# дня}}'}));
+  rejects(check.run('check-i18n.mjs'), /Plural forms: ru:\{count\} days \{count\} needs/);
+});
+test('a plural form the language lacks is rejected', () => {
+  const check = pluralFixture(); check.catalogue('de', messages => ({...messages, '{count} days': '{count, plural, one {# Tag} few {# Tage} other {# Tage}}'}));
+  rejects(check.run('check-i18n.mjs'), /Plural forms: de:.*not few/);
+});
+test('a plural argument renamed in a translation is rejected', () => {
+  const check = pluralFixture(); check.catalogue('fr', messages => ({...messages, '{count} days': '{days, plural, one {# jour} many {# de jours} other {# jours}}'}));
+  rejects(check.run('check-i18n.mjs'), /Placeholder mismatch: fr/);
+});
+test('an unclosed plural message is rejected', () => {
+  const check = pluralFixture(); check.catalogue('es', messages => ({...messages, '{count} days': '{count, plural, one {# día} many {# de días} other {# días}'}));
+  rejects(check.run('check-i18n.mjs'), /Malformed plural: es/);
+});
 test('blank translations are rejected', () => {
   const check = fixture(); check.catalogue('fr', messages => ({...messages, Rows: ' '}));
   rejects(check.run('check-i18n.mjs'), /Empty message: fr:Rows/);

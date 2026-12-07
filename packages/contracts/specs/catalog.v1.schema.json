@@ -215,7 +215,7 @@
     },
     "apiItemFields": {
       "type": "object",
-      "required": ["id", "slug", "name", "nameProvenance", "creator", "creatorIconKey", "modelIconKey", "description", "contextWindow", "maxOutput", "capabilities", "referencePricing", "providerCount", "availableProviderCount", "available", "providers", "aliases", "metadataSource", "metadataFetchedAt", "organization", "asset", "routes", "benchmarks", "recommendedRanking", "supportedByActiveObservation"],
+      "required": ["id", "slug", "name", "nameProvenance", "creator", "creatorIconKey", "modelIconKey", "description", "kind", "contextWindow", "maxOutput", "capabilities", "referencePricing", "providerCount", "availableProviderCount", "available", "providers", "aliases", "metadataSource", "metadataFetchedAt", "organization", "asset", "routes", "benchmarks", "recommendedRanking", "supportedByActiveObservation"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "slug": { "type": "string", "minLength": 1 },
@@ -238,6 +238,7 @@
         "creatorIconKey": { "type": ["string", "null"] },
         "modelIconKey": { "type": ["string", "null"] },
         "description": { "type": ["string", "null"] },
+        "kind": { "description": "What the model makes: chat (the chat, messages and Gemini routes), image, speech (transcription), video, or tts (speech from text, listed but not served yet).", "enum": ["chat", "image", "speech", "video", "tts"] },
         "contextWindow": { "type": ["integer", "null"], "minimum": 0 },
         "maxOutput": { "type": ["integer", "null"], "minimum": 0 },
         "capabilities": {

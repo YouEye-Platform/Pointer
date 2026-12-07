@@ -4,6 +4,7 @@ import { usePointerTranslations } from "@/lib/i18n";
 
 import { useDeferredValue, useEffect, useId, useState } from "react";
 import type { TestModelSelection, TestModelTargetsResponse } from "@/lib/test-model";
+import { useProviderLabel } from "@/lib/provider-names";
 
 interface Props {
   label: string;
@@ -17,6 +18,7 @@ const EMPTY_SELECTION = { modelId: "", targetId: "" };
 
 export function TestTargetPicker({ label, targets, value, onChange, disabled = false }: Props) {
   const translateInterface = usePointerTranslations();
+  const providerLabel = useProviderLabel();
 
   const inputId = useId();
   const listId = `${inputId}-list`;
@@ -94,15 +96,15 @@ export function TestTargetPicker({ label, targets, value, onChange, disabled = f
     }
   }
 
-  return <section className="test-target-card" aria-label={label}>
-    <div className="spread test-target-title"><strong>{label}</strong>{selectedModel && <span className="badge">{selectedModel.providers.length} {translateInterface("provider")}{selectedModel.providers.length === 1 ? "" : "s"}</span>}</div>
+  return <section className="panel test-target" aria-label={label}>
+    <div className="test-target-title"><strong>{label}</strong>{selectedModel && <span className="tag">{translateInterface("Providers: {count}", {count: selectedModel.providers.length})}</span>}</div>
     <div className="field">
       <label htmlFor={`${inputId}-filter`}>{translateInterface("Provider filter")}</label>
       <select id={`${inputId}-filter`} value={providerFilter} disabled={disabled} onChange={(event) => changeProviderFilter(event.target.value)}>
-        <option value="">{translateInterface("All providers (")}{targets.models.length} {translateInterface("models)")}</option>
+        <option value="">{translateInterface("All providers ({count} models)", {count: targets.models.length})}</option>
         {targets.providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name} ({provider.modelCount})</option>)}
       </select>
-      <small className="field-hint">{translateInterface("Leave blank to search every testable model.")}</small>
+      <span className="help">{translateInterface("Leave blank to search every testable model.")}</span>
     </div>
     <div className="field model-combobox" onBlur={(event) => {
       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
@@ -141,10 +143,10 @@ export function TestTargetPicker({ label, targets, value, onChange, disabled = f
           onClick={() => selectModel(model)}
         >
           <span><strong>{model.name}</strong><small className="mono">{model.canonicalModelId ?? model.providers[0]?.rawModelId}</small></span>
-          <span className="badge">{model.providers.length}</span>
+          <span className="tag">{model.providers.length}</span>
         </button>)}
         {visibleModels.length === 0 && <p>{translateInterface("No models match this search.")}</p>}
-        {matchingModels.length > visibleModels.length && <p>{matchingModels.length - visibleModels.length} {translateInterface("more models. Keep typing to narrow the list.")}</p>}
+        {matchingModels.length > visibleModels.length && <p>{translateInterface("{count} more models. Keep typing to narrow the list.", {count: matchingModels.length - visibleModels.length})}</p>}
       </div>}
     </div>
     <div className="field">
@@ -156,9 +158,9 @@ export function TestTargetPicker({ label, targets, value, onChange, disabled = f
         onChange={(event) => onChange({ modelId: selectedModel!.id, targetId: event.target.value })}
       >
         {!selectedModel && <option value="">{translateInterface("Select a model first")}</option>}
-        {providerOptions.map((provider) => <option key={provider.id} value={provider.id}>{provider.providerName}{provider.providerAccountNickname ? ` · ${provider.providerAccountNickname}` : ""} ({provider.rawModelId})</option>)}
+        {providerOptions.map((provider) => <option key={provider.id} value={provider.id}>{providerLabel(provider.providerName)}{provider.providerAccountNickname ? `, ${provider.providerAccountNickname}` : ""} ({provider.rawModelId})</option>)}
       </select>
-      {selectedTarget && <small className="field-hint mono">{translateInterface("Upstream ID:")}{selectedTarget.rawModelId}</small>}
+      {selectedTarget && <span className="help">{translateInterface("Upstream ID:")} <code>{selectedTarget.rawModelId}</code></span>}
     </div>
   </section>;
 }

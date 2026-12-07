@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MODEL_KINDS } from "./model-kind";
 
 export const CATALOG_CORPUS_VERSION = "1" as const;
 export const CATALOG_CONTRACT_VERSION = "1" as const;
@@ -189,6 +190,7 @@ export const catalogItemSchema = z.object({
   creatorIconKey: nullableText,
   modelIconKey: nullableText,
   description: nullableText,
+  kind: z.enum(MODEL_KINDS),
   contextWindow: z.number().int().nonnegative().nullable(),
   maxOutput: z.number().int().nonnegative().nullable(),
   capabilities: z.object({ reasoning: z.boolean(), vision: z.boolean(), tools: z.boolean(), streaming: z.boolean() }),

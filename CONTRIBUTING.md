@@ -27,16 +27,13 @@ from ordinary unit tests.
 The YouEye build is `.youeye/build/pointer`. It is headless, network-denied,
 and produces an unsigned `standalone.tar`. It selects the exact Bun1.4.2
 `youeye-pointer-build-kit` and `pointer-opencodex` validator. Preserve
-the OpenCodex2.79.0 pin, private engine state and matching UI content hashes.
+the OpenCodex 2.100.12 pin, private engine state and matching UI content hashes.
 Keep the committed
 `youeye.build.v1` manifest, `build_kind`, validation/profile values, trust
-boundary, executor identity, and output role unchanged unless the owning
+boundary and output role unchanged unless the owning
 platform changes them. Release metadata names Pointer's public product identity
 and records the optional checkout source separately; a private checkout does
-not imply public publication. The supported executor
-is intentionally retained; external platform work is limited to registering
-that existing executor as a public-neutral identity, not changing it in this
-repository.
+not imply public publication.
 
 Release metadata and readiness use the shared latest-schema authority. Add a
 numbered migration and update that authority together; do not hand-edit a

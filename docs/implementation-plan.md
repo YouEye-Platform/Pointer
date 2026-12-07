@@ -40,14 +40,15 @@ Implementation and production acceptance are complete.
   wrong, partial or future databases.
 - Local type, contract, unit, PostgreSQL, production build, browser and fresh
   migration gates pass.
-- An isolated restored-database canary on LXC 225 preserves and decrypts all
+- An isolated restored-database canary in the server container preserves and decrypts all
   existing provider credentials. All configured providers pass live connection
   tests, real streamed and non-streamed inference pass, and the deployed web
   login plus management pages pass on one origin.
-- Release `27e7c3441b1d95fac5657358539a5b5a5d8f06ae` is deployed on LXC 225
-  with server, web and router healthy. The public hostname targets their single
+- Release `27e7c3441b1d95fac5657358539a5b5a5d8f06ae` is deployed in the server
+  container with server, web and router healthy. The public hostname targets their single
   port and passed browser and inference E2E.
-- The superseded server service is disabled, legacy WebUI LXC 226 is stopped,
+- The superseded server service is disabled, the legacy WebUI container is
+  stopped,
   the prior monorepo release and verified database backup are retained, and
   temporary canary services, credentials and databases are removed.
 - Detailed production evidence and rollback instructions are recorded in
@@ -437,8 +438,8 @@ profiles.
 ### 7.3 Proxmox automation boundary
 
 The repository contains sensitivity-safe definitions for preparing or
-converting an LXC and installing a selected profile. LXC 225 mutation and the
-production cutover are authorized by this plan.
+converting an LXC and installing a selected profile. Changes to the server container
+and the production cutover are authorized by this plan.
 
 Recommended lifecycle:
 
@@ -450,8 +451,9 @@ Recommended lifecycle:
 6. create or select the production LXC only under an approved cutover plan.
 
 The implementation must first prove the build in an isolated canary database
-and alternate ports on LXC 225. Only then may it promote the release and update
-the external proxy; LXC 226 remains an immediate web rollback target.
+and alternate ports in the server container. Only then may it promote the release and update
+the external proxy; the legacy WebUI container remains an immediate web rollback
+target.
 
 ---
 

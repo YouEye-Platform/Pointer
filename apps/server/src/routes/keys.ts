@@ -6,6 +6,7 @@ import { authMiddleware, type AuthUser } from "../middleware/auth";
 import { invalidateModelResolutionCache } from "../services/model-resolution";
 import { hashApiKey } from "../middleware/api-key";
 import { z } from "zod";
+import { validationErrorBody } from "../services/validation-errors";
 
 const app = new Hono<{ Variables: { user: AuthUser } }>();
 
@@ -58,7 +59,7 @@ const updateKeySchema = z.object({
 app.put("/:id", async (c) => {
   const user = c.get("user");
   const body = updateKeySchema.safeParse(await c.req.json());
-  if (!body.success) return c.json({ error: body.error.flatten() }, 400);
+  if (!body.success) return c.json(validationErrorBody(body.error), 400);
   const [key] = await db.select({ id: schema.apiKeys.id, purpose: schema.apiKeys.purpose }).from(schema.apiKeys)
     .where(and(eq(schema.apiKeys.id, c.req.param("id")), eq(schema.apiKeys.userId, user.id))).limit(1);
   if (!key) return c.json({ error: "API key not found" }, 404);

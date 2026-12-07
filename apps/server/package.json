@@ -21,7 +21,7 @@
   "dependencies": {
     "@pointer/contracts": "workspace:*",
     "@pointer/engine": "workspace:*",
-    "drizzle-orm": "^0.44.0",
+    "drizzle-orm": "^0.45.4",
     "eventsource-parser": "^3.0.0",
     "hono": "^4.13.19",
     "hyparquet": "^1.26.2",
@@ -29,7 +29,7 @@
     "nanoid": "^5.1.0",
     "postgres": "^3.4.0",
     "yaml": "^2.7.0",
-    "zod": "^3.24.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@google/genai": "1.30.0",

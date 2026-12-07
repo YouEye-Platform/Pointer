@@ -4,23 +4,37 @@ import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isManagementOperation } from "./management";
+import { ENGINE_VERSION } from "./version";
 
 export type EngineConfig = {
   providers: Record<string, Record<string, unknown>>;
   defaultProvider: string;
 };
 
+const presentationOnlyProviderFields = new Set([
+  "hasApiKey", "hasHeaders", "xaiResponsesOptInState", "initialModelSelection",
+  "knownSubscriptionOAuth", "canonicalOpenAiForward", "vertexCredentialKind", "vertexCredentialVerified",
+]);
+
 const inferencePaths = new Set([
   "/v1/models", "/v1/responses", "/v1/chat/completions",
   "/v1/messages", "/v1/messages/count_tokens", "/v1/responses/compact",
+  "/v1/images/generations", "/v1/images/edits", "/v1/audio/transcriptions", "/v1/videos",
 ]);
+/** A video job the engine created: its own sealed handle, read with GET. */
+const videoJobPath = /^\/v1\/videos\/video_ocx_[A-Za-z0-9_-]{1,8192}(?:\/content(?:\?variant=(?:video|thumbnail|spritesheet))?)?$/;
+
+/** Whether `path` is an engine inference route Pointer relays (GET only for video jobs). */
+export function isEngineInferencePath(path: string, method = "POST"): boolean {
+  return method === "GET" ? videoJobPath.test(path) : method === "POST" && inferencePaths.has(path);
+}
 
 /** Internal runtime handle. Never serialize it or return it to an API client. */
 export class EngineProcess {
   /** Trusted process observation only; no heartbeat inference or child logs. */
   observation() {
     return { generation: this.generation, startedAt: this.startedAt,
-      engineVersion: "2.79.0", exitCode: this.child.exitCode, signal: this.child.signalCode };
+      engineVersion: ENGINE_VERSION, exitCode: this.child.exitCode, signal: this.child.signalCode };
   }
   private constructor(
     private child: ChildProcess,
@@ -83,6 +97,8 @@ export class EngineProcess {
         CLAUDE_CONFIG_DIR: homes.claude,
         XDG_CONFIG_HOME: homes.config, XDG_CACHE_HOME: homes.cache, XDG_DATA_HOME: homes.data,
         TMPDIR: homes.tmp, OCX_DISABLE_UPDATE_CHECK: "1",
+        // Usage telemetry (2.100+) stays off for managed engines whatever the saved consent says.
+        OCX_TELEMETRY: "0", DO_NOT_TRACK: "1",
         OPENCODEX_ADMIN_AUTH_TOKEN: adminToken, OPENCODEX_API_AUTH_TOKEN: admissionToken,
       },
       // Upstream log text is not a public diagnostic boundary. Exit/readiness
@@ -113,7 +129,8 @@ export class EngineProcess {
   }
 
   async inference(path: string, init: RequestInit = {}): Promise<Response> {
-    if (!inferencePaths.has(path)) throw new Error("Unsupported engine inference route");
+    // fetch sends GET when no method is given; check the method that will be sent.
+    if (!isEngineInferencePath(path, init.method ?? "GET")) throw new Error("Unsupported engine inference route");
     return this.request(path, init, false);
   }
 
@@ -158,9 +175,10 @@ export class EngineProcess {
     if (!Object.hasOwn(config.providers, name)) return Response.json({ error: "Provider not found" }, { status: 404 });
     if (init.method === "GET") return Response.json({ supportsResponsesCustomTools: config.providers[name]!.supportsResponsesCustomTools ?? null });
     const providers = Object.fromEntries(Object.entries(config.providers).map(([key, row]) => {
-      // These are the four presentation-only additions to safeConfigDTO's
-      // provider editor projection in the pinned upstream management contract.
-      const { hasApiKey, hasHeaders, xaiResponsesOptInState, initialModelSelection, ...editable } = row;
+      // safeConfigDTO adds these presentation-only keys to the provider editor
+      // projection in the pinned upstream management contract; the editor
+      // refuses any of them in a baseline or next snapshot.
+      const editable = Object.fromEntries(Object.entries(row).filter(([field]) => !presentationOnlyProviderFields.has(field)));
       return [key, editable];
     }));
     const baseline = { defaultProvider: config.defaultProvider, providers };

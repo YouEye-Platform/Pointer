@@ -34,9 +34,10 @@ function providerModel(overrides: Partial<ProviderModelLookupRow> = {}): Provide
   };
 }
 
-function modelEntry(name: string, modelId: string, providerId: string): ModelEntry {
+function modelEntry(name: string, modelId: string, providerId: string, kind: ModelEntry["kind"] = "chat"): ModelEntry {
   return {
     displayName: name,
+    kind,
     modelId,
     providerId,
     providerAccountId: null,
@@ -58,12 +59,12 @@ function modelEntry(name: string, modelId: string, providerId: string): ModelEnt
   };
 }
 
-function indexInput(name: string, modelId: string, providerId: string): ModelIndexInput {
+function indexInput(name: string, modelId: string, providerId: string, kind: ModelEntry["kind"] = "chat"): ModelIndexInput {
   return {
     displayName: name,
     modelId,
     providerId,
-    entry: modelEntry(name, modelId, providerId),
+    entry: modelEntry(name, modelId, providerId, kind),
   };
 }
 
@@ -124,6 +125,19 @@ describe("hidden positional model aliases", () => {
         expect(index.routesByName.get(alias)?.modelId).toBe(inputs[slot]?.modelId);
       }
     }
+  });
+
+  test("role aliases skip image, speech and video entries; those keep their own names", () => {
+    const image = indexInput("Image Maker", "gpt-image-1", "openai", "image");
+    const chat = indexInput("Chat", "gpt-5.5", "openai");
+    const voice = indexInput("Voice", "whisper-1", "openai", "speech");
+    const small = indexInput("Mini Chat", "gpt-5.5-mini", "openai");
+    const index = buildModelIndex([image, chat, voice, small], [image, chat, voice, small]);
+    expect(index.routesByName.get("default")?.modelId).toBe("gpt-5.5");
+    expect(index.routesByName.get("secondary")?.modelId).toBe("gpt-5.5-mini");
+    expect(index.routesByName.has("utility")).toBe(false);
+    expect(index.routesByName.get("image maker")?.kind).toBe("image");
+    expect(index.advertisedModels.map(entry => entry.kind)).toEqual(["image", "chat", "speech", "chat"]);
   });
 
   test("creates aliases only for available group slots", () => {

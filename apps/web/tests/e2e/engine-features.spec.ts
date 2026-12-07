@@ -14,10 +14,10 @@ test("helper controls save only supported settings and report rejected changes",
     return route.fulfill({ status: 404, json: { error: "No fixture operation" } });
   });
   await page.goto("/routing");
-  await page.getByLabel("Enable web search", { exact: true }).check();
+  await page.getByRole("switch", { name: "Use web search" }).check();
   await page.getByRole("button", { name: "Save helper settings" }).click();
-  await expect(page.locator("p[role=alert]")).toContainText("Helper model unavailable");
+  await expect(page.getByRole("main").getByRole("alert")).toContainText("Helper model unavailable");
   expect(saved.webSearch.enabled).toBe(true);
   expect(saved.webSearch.internalState).toBeUndefined(); expect(saved.vision.internalState).toBeUndefined();
-  await expect(page.getByLabel("Enable web search", { exact: true })).toBeChecked();
+  await expect(page.getByRole("switch", { name: "Use web search" })).toBeChecked();
 });

@@ -1,3 +1,4 @@
+import type { ModelKind } from "./model-kind";
 export interface SourceState {
   sourceId: string;
   status: "never_synced" | "disabled" | "syncing" | "ok" | "error";
@@ -87,6 +88,7 @@ export interface CatalogModel {
   creatorIconKey: string | null;
   modelIconKey: string | null;
   description: string | null;
+  kind?: ModelKind;
   contextWindow: number | null;
   maxOutput: number | null;
   capabilities: { reasoning: boolean; vision: boolean; tools: boolean; streaming: boolean };

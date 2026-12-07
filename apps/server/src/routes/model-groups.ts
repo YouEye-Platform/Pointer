@@ -6,6 +6,7 @@ import { db, schema } from "../db";
 import { authMiddleware, type AuthUser } from "../middleware/auth";
 import { resolveModelIconKey, resolveProviderIconKey } from "../services/brand-icons";
 import { invalidateModelResolutionCache } from "../services/model-resolution";
+import { storedModelKind } from "../services/model-kind";
 import {
   isReservedModelAlias,
   normalizeManualModelAlias,
@@ -15,6 +16,7 @@ import {
 } from "../services/model-aliases";
 
 import { groupComboSchema } from "../services/group-combos";
+import { validationErrorBody } from "../services/validation-errors";
 
 const app = new Hono<{ Variables: { user: AuthUser } }>();
 app.use("*", authMiddleware);
@@ -37,6 +39,13 @@ app.put("/:id/routing", async c => {
     const group = await lockOwnedGroup(tx, c.req.param("id"), c.get("user").id);
     if (!group) return { status: 404 as const, error: "Group not found" };
     const entries = await tx.select().from(schema.modelGroupEntries).where(eq(schema.modelGroupEntries.groupId, group.id));
+    const modelKeys = entries.map(entry => entry.providerModelKey).filter((key): key is string => Boolean(key));
+    const kindByModel = new Map((modelKeys.length ? await tx.select({ id: schema.providerModels.id, raw: schema.providerModels.rawMetadata })
+      .from(schema.providerModels).where(inArray(schema.providerModels.id, modelKeys)) : []).map(row => [row.id, storedModelKind(row.raw)]));
+    const entryKind = (id: string) => {
+      const key = entries.find(entry => entry.id === id)?.providerModelKey;
+      return (key && kindByModel.get(key)) || "chat";
+    };
     const names = new Set<string>();
     for (const combo of combos) {
       const name = normalizeModelLookupKey(combo.name);
@@ -48,6 +57,9 @@ app.put("/:id/routing", async c => {
       const ids = combo.targets.map(target => target.entryId);
       if (new Set(ids).size !== ids.length || ids.some(id => !entries.some(entry => entry.id === id && entry.enabled && entry.providerAccountId)))
         return { status: 400 as const, error: "Every target must be a distinct enabled entry in this group" };
+      // Image, speech and video jobs name one model: the engine picks their connection itself (text to speech has no route).
+      if (ids.some(id => entryKind(id) !== "chat"))
+        return { status: 400 as const, error: "Routing rules take chat models only; image, speech, video and text-to-speech models are used by their own name" };
     }
     await tx.update(schema.modelGroups).set({ routingCombos: combos }).where(eq(schema.modelGroups.id, group.id));
     return { status: 200 as const, combos };
@@ -324,12 +336,7 @@ async function enrichEntries(entries: GroupEntry[], userId: string) {
   const availableAccountModelKeys = new Set(
     availableAccountModels.map((row) => `${row.providerAccountId}\u0000${row.providerModelId}`),
   );
-  const roleByEntry = new Map(
-    entries.filter((entry) => entry.enabled).slice(0, POSITIONAL_MODEL_ALIASES.length)
-      .map((entry, index) => [entry.id, [...POSITIONAL_MODEL_ALIASES[index]]] as const),
-  );
-
-  return entries.map((entry) => {
+  const resolved = entries.map((entry) => {
     const exact = entry.providerModelKey ? modelByKey.get(entry.providerModelKey) : null;
     // Entries lose their exact key when the provider model row goes away
     // (ON DELETE SET NULL); fall back to one unambiguous model ID match.
@@ -344,6 +351,15 @@ async function enrichEntries(entries: GroupEntry[], userId: string) {
       ].some((value) => value === entry.modelId)
     );
     const providerModel = exact ?? (fallbackCandidates.length === 1 ? fallbackCandidates[0] : null);
+    return { entry, providerModel, kind: storedModelKind(providerModel?.rawMetadata) };
+  });
+  // The role aliases (default, utility, …) go to chat models only, as resolution does.
+  const roleByEntry = new Map(
+    resolved.filter(({ entry, kind }) => entry.enabled && kind === "chat").slice(0, POSITIONAL_MODEL_ALIASES.length)
+      .map(({ entry }, index) => [entry.id, [...POSITIONAL_MODEL_ALIASES[index]]] as const),
+  );
+
+  return resolved.map(({ entry, providerModel, kind }) => {
     const catalogEntityId = entry.catalogEntityId ?? providerModel?.catalogEntityId ?? null;
     const entity = catalogEntityId ? entityById.get(catalogEntityId) : null;
     const provider = providerById.get(entry.providerId);
@@ -360,6 +376,7 @@ async function enrichEntries(entries: GroupEntry[], userId: string) {
       providerModelKey: providerModel?.id ?? entry.providerModelKey,
       modelName,
       displayName: modelName,
+      kind,
       modelSlug: entity?.stableSlug ?? null,
       canonicalSlug: entity?.stableSlug ?? null,
       modelIconKey: resolveModelIconKey({ id: catalogEntityId ?? entry.modelId, name: modelName, creator }),
@@ -436,7 +453,7 @@ const createGroupSchema = z.object({
 app.post("/", async (c) => {
   const user = c.get("user");
   const body = createGroupSchema.safeParse(await c.req.json());
-  if (!body.success) return c.json({ error: body.error.flatten() }, 400);
+  if (!body.success) return c.json(validationErrorBody(body.error), 400);
   const group = await db.transaction(async (tx) => {
     await lockUserGroups(tx, user.id);
     const groups = await tx.select().from(schema.modelGroups)
@@ -509,7 +526,7 @@ const updateGroupSchema = z.object({
 app.put("/:id", async (c) => {
   const user = c.get("user");
   const body = updateGroupSchema.safeParse(await c.req.json());
-  if (!body.success) return c.json({ error: body.error.flatten() }, 400);
+  if (!body.success) return c.json(validationErrorBody(body.error), 400);
   const rows = await db.update(schema.modelGroups).set(body.data)
     .where(and(eq(schema.modelGroups.id, c.req.param("id")), eq(schema.modelGroups.userId, user.id)))
     .returning();
@@ -599,7 +616,7 @@ const addEntrySchema = z.object({
 app.post("/:id/entries", async (c) => {
   const user = c.get("user");
   const body = addEntrySchema.safeParse(await c.req.json());
-  if (!body.success) return c.json({ error: body.error.flatten() }, 400);
+  if (!body.success) return c.json(validationErrorBody(body.error), 400);
   const alias = normalizedAliasOrError(body.data.alias);
   if ("error" in alias) return c.json(alias, 400);
 
@@ -643,7 +660,7 @@ const reorderEntriesSchema = z.object({ entryIds: z.array(z.string().min(1)).max
 app.put("/:id/entries/reorder", async (c) => {
   const user = c.get("user");
   const body = reorderEntriesSchema.safeParse(await c.req.json());
-  if (!body.success) return c.json({ error: body.error.flatten() }, 400);
+  if (!body.success) return c.json(validationErrorBody(body.error), 400);
   if (new Set(body.data.entryIds).size !== body.data.entryIds.length) {
     return c.json({ error: "entryIds must not contain duplicates", code: "invalid_group_order" }, 400);
   }
@@ -671,7 +688,7 @@ const updateEntrySchema = z.object({
 app.put("/:id/entries/:entryId", async (c) => {
   const user = c.get("user");
   const body = updateEntrySchema.safeParse(await c.req.json());
-  if (!body.success) return c.json({ error: body.error.flatten() }, 400);
+  if (!body.success) return c.json(validationErrorBody(body.error), 400);
   const alias = body.data.alias === undefined ? null : normalizedAliasOrError(body.data.alias);
   if (alias && "error" in alias) return c.json(alias, 400);
 

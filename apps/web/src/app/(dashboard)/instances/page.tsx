@@ -5,6 +5,7 @@ import { usePointerTranslations } from "@/lib/i18n";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { Modal } from "@/components/Modal";
+import { ConfirmDialog, EmptyState, Icon, PageHeader, StateWord } from "@/components/ui";
 import Link from "next/link";
 
 interface Instance {
@@ -59,59 +60,47 @@ export default function InstancesPage() {
     } finally { setDeleting(false); }
   }
 
-  const groupName = (id: string | null) => (id ? groups.find((g) => g.id === id)?.name ?? id : "—");
+  const groupName = (id: string | null) => (id ? groups.find((g) => g.id === id)?.name ?? id : null);
 
   return (
-    <div>
-      <div className="spread page-head">
-        <div>
-          <h1>{translateInterface("Instances/API")}</h1>
-          <p className="muted">{translateInterface("Manage each application’s model access and API keys in one place.")}</p>
-        </div>
-        <button className="btn-primary" onClick={() => setCreating(true)}>
-          {translateInterface("New instance")}</button>
-      </div>
+    <div className="page">
+      <PageHeader title={translateInterface("Instances and keys")} description={translateInterface("Each app that uses AI gets an instance: the models it may use, through its model group, and its own API keys.")}
+        actions={<button className="btn-primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} />{translateInterface("New instance")}</button>} />
 
-      {error && <div className="error" style={{ marginBottom: 12 }}>{error}</div>}
+      {error && <div className="notice danger" role="alert"><Icon name="fail" /><div><span>{error}</span>{!loading && <button className="btn-sm" onClick={load}>{translateInterface("Retry")}</button>}</div></div>}
 
-      <div className="card table-scroll">
-        {loading ? (
-          <TableSkeleton label={translateInterface("Loading instances")} bare columns={[translateInterface("Instance"), translateInterface("ID"), translateInterface("Model group"), ""]} />
-        ) : instances.length === 0 ? (
-          <p className="muted">{translateInterface("No instances yet.")}</p>
-        ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>{translateInterface("Instance")}</th>
-                <th>{translateInterface("ID")}</th>
-                <th>{translateInterface("Model group")}</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {instances.map((i) => (
-                <tr key={i.id}>
-                  <td><Link href={`/instances/${encodeURIComponent(i.id)}`}><strong>{i.name}</strong></Link><div className="muted">{translateInterface("Manage models and API keys")}</div></td>
-                  <td className="mono">{i.id}</td>
-                  <td>{groupName(i.modelGroupId)}</td>
-                  <td style={{ textAlign: "right" }}>
-                    <Link className="btn-sm" href={`/instances/${encodeURIComponent(i.id)}`}>{translateInterface("Details")}</Link>{" "}
-                    <button className="btn-sm btn-danger" onClick={() => setRemoving(i)}>
-                      {translateInterface("Delete")}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+      {loading ? (
+        <TableSkeleton label={translateInterface("Loading instances")} bare columns={[translateInterface("Instance"), translateInterface("ID"), translateInterface("Model group"), ""]} />
+      ) : instances.length === 0 ? (
+        <EmptyState icon="key" title={translateInterface("No instances yet.")} actions={<button className="btn-primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} />{translateInterface("New instance")}</button>}>
+          <p>{translateInterface("Apps that YouEye connects get one automatically. Create one yourself for any other tool, then give it an API key.")}</p>
+        </EmptyState>
+      ) : (
+        <ul className="list" aria-label={translateInterface("Instances")}>
+          {instances.map((i) => {
+            const group = groupName(i.modelGroupId);
+            return <li className="list-row wide" key={i.id}>
+              <span className="row-lead"><span className="swatch lg" style={{ background: i.color }} aria-hidden="true" /></span>
+              <span className="row-main">
+                <Link href={`/instances/${encodeURIComponent(i.id)}`}><strong>{i.name}</strong></Link>
+                <code className="row-sub">{i.id}</code>
+              </span>
+              <span className="row-meta">
+                <Icon name="layers" size={16} />
+                {group && i.modelGroupId && groups.some((g) => g.id === i.modelGroupId) ? <Link href={`/groups/${encodeURIComponent(i.modelGroupId)}`}>{group}</Link> : group ? <span>{group}</span> : <StateWord tone="warning">{translateInterface("No group")}</StateWord>}
+              </span>
+              <span className="row-end">
+                <Link className="btn btn-sm" href={`/instances/${encodeURIComponent(i.id)}`} aria-label={translateInterface("Open {value0}", { value0: i.name })}>{translateInterface("Open")}</Link>
+                <button className="icon-button danger" title={translateInterface("Delete")} aria-label={translateInterface("Delete {name}", { name: i.name })} onClick={() => setRemoving(i)}><Icon name="trash" size={16} /></button>
+              </span>
+            </li>;
+          })}
+        </ul>
+      )}
 
-      {removing && <Modal title={translateInterface("Delete {name}?", {name: removing.name})} onClose={() => { if (!deleting) setRemoving(null); }}>
+      {removing && <ConfirmDialog title={translateInterface("Delete {name}?", {name: removing.name})} confirmLabel={translateInterface("Delete instance and keys")} busy={deleting} busyLabel={translateInterface("Deleting…")} onCancel={() => setRemoving(null)} onConfirm={() => void remove(removing.id)}>
         <p>{translateInterface("Deleting this instance also removes its API keys. Requests using those keys will stop working.")}</p>
-        <div className="row dialog-actions"><button disabled={deleting} onClick={() => setRemoving(null)}>{translateInterface("Cancel")}</button><button className="btn-danger" disabled={deleting} onClick={() => void remove(removing.id)}>{deleting ? translateInterface("Deleting…") : translateInterface("Delete instance and keys")}</button></div>
-      </Modal>}
+      </ConfirmDialog>}
       {creating && (
         <CreateInstanceModal
           groups={groups}
@@ -158,13 +147,14 @@ function CreateInstanceModal({
 
   return (
     <Modal title={translateInterface("New instance")} onClose={onClose}>
-      <form className="stack" onSubmit={submit}>
+      <form className="form-stack" onSubmit={submit}>
         <div className="field">
           <label htmlFor="new-instance-name">{translateInterface("Name")}</label>
           <input id="new-instance-name" value={name} onChange={(e) => setName(e.target.value)} required autoFocus />
+          <span className="help">{translateInterface("Usually the app's name, so you can tell its requests apart.")}</span>
         </div>
         <div className="field">
-          <label htmlFor="new-instance-group">{translateInterface("Model group (optional — defaults to your default group)")}</label>
+          <label htmlFor="new-instance-group">{translateInterface("Model group")}</label>
           <select id="new-instance-group" value={modelGroupId} onChange={(e) => setModelGroupId(e.target.value)}>
             <option value="">{translateInterface("Default group")}</option>
             {groups.map((g) => (
@@ -173,9 +163,10 @@ function CreateInstanceModal({
               </option>
             ))}
           </select>
+          <span className="help">{translateInterface("The models this app may use. Leave it on the default group if unsure.")}</span>
         </div>
-        {error && <div className="error">{error}</div>}
-        <div className="row" style={{ justifyContent: "flex-end" }}>
+        {error && <div className="notice danger" role="alert"><Icon name="fail" /><div>{error}</div></div>}
+        <div className="dialog-actions">
           <button type="button" onClick={onClose}>
             {translateInterface("Cancel")}</button>
           <button className="btn-primary" type="submit" disabled={busy}>

@@ -3,6 +3,7 @@ import { usePointerTranslations } from "@/lib/i18n";
 
 
 import { useEffect, useRef } from "react";
+import { Icon } from "./ui";
 
 export function Modal({
   title,
@@ -15,6 +16,7 @@ export function Modal({
 }) {
   const translateInterface = usePointerTranslations();
 
+  const layerRef = useRef<HTMLDialogElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const capturedFocus = useRef(false);
@@ -28,6 +30,10 @@ export function Modal({
   onCloseRef.current = onClose;
 
   useEffect(() => {
+    // A modal <dialog> opens in the browser's top layer: above the page that embeds Pointer (its header
+    // included), whatever stacking context or containment the embedding host sets around Pointer.
+    const layer = layerRef.current;
+    if (layer && !layer.open) layer.showModal();
     const dialog = dialogRef.current;
     const scope = dialog?.getRootNode() as Document | ShadowRoot;
     const previous = previousFocus.current;
@@ -38,7 +44,10 @@ export function Modal({
 
     function onKeyDown(event: KeyboardEvent) {
       if (dialog && !event.composedPath().includes(dialog)) return;
-      if (event.key === "Escape") onCloseRef.current();
+      if (event.key === "Escape") {
+        event.preventDefault(); // the dialog closes through onClose, not on its own
+        onCloseRef.current();
+      }
       if (event.key !== "Tab") return;
       const elements = focusable();
       if (elements.length === 0) return;
@@ -56,27 +65,28 @@ export function Modal({
     document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("keydown", onKeyDown);
+      if (layer?.open) layer.close();
       previous?.focus();
     };
   }, []);
 
   return (
+    <dialog ref={layerRef} className="modal-layer" aria-labelledby="modal-title"
+      onCancel={(event) => { event.preventDefault(); onCloseRef.current(); }}>
     <div className="modal-backdrop" onClick={onClose}>
       <div
         ref={dialogRef}
-        className="card modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="modal-title"
+        className="modal"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="spread" style={{ marginBottom: 16 }}>
-          <h2 id="modal-title" style={{ margin: 0 }}>{title}</h2>
-          <button className="btn-sm" onClick={onClose} aria-label={translateInterface("Close dialog")}>
-            {translateInterface("Close")}</button>
+        <div className="modal-head">
+          <h2 id="modal-title">{title}</h2>
+          <button type="button" className="icon-button" onClick={onClose} aria-label={translateInterface("Close dialog")}>
+            <Icon name="x" /></button>
         </div>
         {children}
       </div>
     </div>
+    </dialog>
   );
 }

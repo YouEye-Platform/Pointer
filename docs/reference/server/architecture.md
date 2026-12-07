@@ -139,9 +139,15 @@ New usage rows persist `catalog_entity_id`. Model statistics filter and group by
 See [managed-platform.md](./managed-platform.md) for the lifecycle and
 [managed-threat-model.md](./managed-threat-model.md) for the boundary analysis.
 
-## Pre-release replacement policy
+## Replacement policy
 
-There is no runtime compatibility layer for superseded catalog or gateway implementations. Database changes remain additive where necessary to preserve production data, but old views, engine switches, translators, and routes are removed once their V1 replacements are verified.
+There is no runtime compatibility layer for superseded internal implementations: old views, engine switches and
+translators are removed once their V1 replacements are verified. Routes, request and response shapes and stored data
+stay compatible within V1, and database changes are additive migrations that run on update.
+Since 2026-11-22 installed YouEye boxes run Pointer for real and must keep updating, so V1 changes only
+compatibly: persisted data and anything read by a component that does not ship in the same Pointer release (the
+YouEye Control Panel, apps and clients calling the gateway, backups) never change meaning in place, and no V2 is
+added to get around that. A change that needs a break goes to the owner first, with alternatives.
 
 ## OpenCode Go connection checks
 

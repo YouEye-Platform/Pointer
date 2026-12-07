@@ -171,35 +171,19 @@ async function mockPointerApi(page: Page) {
         }],
       });
     }
-    if (url.pathname === "/api/providers") {
+    if (url.pathname === "/api/connections/providers") {
       return route.fulfill({
         json: [
-          {
-            id: "openrouter",
-            name: "OpenRouter",
-            type: "openai",
-            status: "active",
-            hasOwnKey: true,
-            modelCount: 2,
-            iconKey: "openrouter",
-            balance: { supported: false },
-          },
-          {
-            id: "custom-provider",
-            name: "Custom Provider",
-            type: "openai",
-            status: "active",
-            hasOwnKey: false,
-            modelCount: 1,
-            iconKey: "custom-provider",
-            balance: { supported: false },
-          },
+          { name: "openrouter", adapter: "openai-chat", baseUrl: "https://openrouter.example.test/v1", hasApiKey: true, disabled: false, connection: { setup: true, label: "Connected" } },
+          { name: "custom-provider", adapter: "openai-chat", baseUrl: "https://custom.example.test/v1", hasApiKey: true, disabled: false, connection: { setup: true, label: "Connected" } },
         ],
       });
     }
-    if (url.pathname === "/api/providers/manifests") {
-      return route.fulfill({ json: [] });
+    if (url.pathname === "/api/connections/provider-presets") {
+      return route.fulfill({ json: { providers: [{ id: "openrouter", label: "OpenRouter", adapter: "openai-chat", baseUrl: "https://openrouter.example.test/v1", auth: "key" }] } });
     }
+    if (url.pathname === "/api/connections/oauth/providers") return route.fulfill({ json: { providers: [] } });
+    if (url.pathname === "/api/connections/models") return route.fulfill({ json: [] });
     if (url.pathname === "/api/admin/overview") {
       return route.fulfill({
         json: {
@@ -252,6 +236,8 @@ async function mockPointerApi(page: Page) {
 test("uses server ranking and discovers benchmark columns without web hardcoding", async ({ page }) => {
   await mockPointerApi(page);
   const iconRequests: string[] = [];
+  // The same file may be fetched again when a row re-renders; what matters is which files are asked for.
+  const iconFiles = () => [...new Set(iconRequests.map((url) => new URL(url).pathname))].sort();
   page.on("request", (request) => {
     if (new URL(request.url()).pathname.startsWith("/icons/brands/")
       && new URL(request.url()).pathname.endsWith(".svg")) iconRequests.push(request.url());
@@ -264,6 +250,7 @@ test("uses server ranking and discovers benchmark columns without web hardcoding
   await expect(modelLinks.nth(0)).toHaveText("Alpha");
   await expect(modelLinks.nth(1)).toHaveText("Beta");
 
+  await page.locator("summary").filter({ hasText: "Benchmark columns" }).click();
   await expect(page.getByLabel("Future Eval")).toBeVisible();
   await page.getByLabel("Future Eval").check();
   await expect(page.getByRole("columnheader", { name: "Future Eval" })).toBeVisible();
@@ -271,9 +258,9 @@ test("uses server ranking and discovers benchmark columns without web hardcoding
   await expect(page.locator('[data-icon-kind="brand"]')).toHaveCount(2);
   await expect(page.locator('[data-icon-kind="brand"][data-icon-key="gemini"]')).toBeVisible();
   await expect(page.locator('[data-icon-kind="brand"][data-icon-key="openai"]')).toBeVisible();
-  await expect(page.locator('[data-icon-kind="monogram"]')).toHaveCount(1);
-  await expect.poll(() => iconRequests.length).toBe(2);
-  expect(iconRequests.map((url) => new URL(url).pathname).sort()).toEqual([
+  await expect(page.locator('[data-icon-kind="generic"]')).toHaveCount(1);
+  await expect.poll(() => iconFiles().length).toBe(2);
+  expect(iconFiles()).toEqual([
     "/icons/brands/gemini-color.svg",
     "/icons/brands/openai.svg",
   ]);
@@ -285,11 +272,11 @@ test("uses server ranking and discovers benchmark columns without web hardcoding
   await page.screenshot({ path: "test-results/benchmarks-models.png", fullPage: true });
 
   await page.goto("/providers");
-  await expect(page.getByRole("heading", { name: "Providers" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Providers", exact: true })).toBeVisible();
   await expect(page.locator('[data-icon-kind="brand"][data-icon-key="openrouter"]')).toBeVisible();
-  await expect(page.locator('[data-icon-kind="monogram"]')).toHaveCount(1);
-  await expect.poll(() => iconRequests.length).toBe(3);
-  expect(iconRequests.map((url) => new URL(url).pathname).sort()).toEqual([
+  await expect(page.locator('[data-icon-kind="generic"]')).toHaveCount(1);
+  await expect.poll(() => iconFiles().length).toBe(3);
+  expect(iconFiles()).toEqual([
     "/icons/brands/gemini-color.svg",
     "/icons/brands/openai.svg",
     "/icons/brands/openrouter-color.svg",
@@ -308,10 +295,11 @@ test("configures and removes Artificial Analysis without exposing the submitted 
   await expect(input).toHaveValue("");
   expect(fixture.submittedKey()).toBe("fixture-aa-key-12345");
   await expect(page.getByText("fixture-aa-key-12345")).toHaveCount(0);
-  await expect(page.locator('[data-source-id="artificial-analysis"]')).toContainText("ok");
+  await expect(page.locator('[data-source-id="artificial-analysis"]')).toContainText("Up to date");
 
   await page.getByRole("button", { name: "Remove Artificial Analysis API key" }).click();
+  await page.getByRole("dialog", { name: "Remove Artificial Analysis API key" }).getByRole("button", { name: "Remove Artificial Analysis API key" }).click();
   await expect(page.getByText(/Artificial Analysis disabled/)).toBeVisible();
-  await expect(page.locator('[data-source-id="artificial-analysis"]')).toContainText("disabled");
+  await expect(page.locator('[data-source-id="artificial-analysis"]')).toContainText("Off");
   await page.screenshot({ path: "test-results/benchmarks-admin.png", fullPage: true });
 });

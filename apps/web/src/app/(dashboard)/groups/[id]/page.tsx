@@ -1,6 +1,6 @@
 "use client";
 import { DetailSkeleton } from "@/components/LoadingSkeleton";
-import { usePointerTranslations } from "@/lib/i18n";
+import { usePointerTranslations, usePointerFormats } from "@/lib/i18n";
 
 import { GroupRouting } from "@/components/GroupRouting";
 
@@ -9,12 +9,17 @@ import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { IconAvatar } from "@/components/IconAvatar";
 import { Modal } from "@/components/Modal";
+import { ConfirmDialog, EmptyState, Icon, PageHeader, Section, StateWord, Switch } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
-import { formatPrice, formatTokens, type CatalogDetailResponse, type CatalogListResponse, type CatalogModel } from "@/lib/catalog";
+import { type CatalogDetailResponse, type CatalogListResponse, type CatalogModel } from "@/lib/catalog";
 import type { GroupDetail, GroupEntry } from "@/lib/groups";
+import { ModelKindBadge } from "@/components/ModelKindBadge";
+import { kindOf, moveWithinSection, splitByKind } from "@/lib/model-kind";
+import { useProviderLabel } from "@/lib/provider-names";
 
 export default function GroupDetailPage() {
   const translateInterface = usePointerTranslations();
+  const format = usePointerFormats();
 
   const id = decodeURIComponent(String(useParams<{ id: string }>().id));
   const router = useRouter();
@@ -25,6 +30,8 @@ export default function GroupDetailPage() {
   const [renaming, setRenaming] = useState(false);
   const [changingProvider, setChangingProvider] = useState<GroupEntry | null>(null);
   const [busy, setBusy] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [removingEntry, setRemovingEntry] = useState<GroupEntry | null>(null);
 
   const load = useCallback(async () => {
     setError("");
@@ -70,12 +77,13 @@ export default function GroupDetailPage() {
   }
 
   async function removeGroup() {
-    if (!group || group.isDefault || !confirm(`Delete ${group.name}?`)) return;
+    if (!group || group.isDefault) return;
     setBusy("delete");
     try {
       await api.del(`/api/groups/${encodeURIComponent(id)}`);
       router.push("/groups");
     } catch (reason) {
+      setConfirmDelete(false);
       setError(translateInterface("Failed to delete group"));
       setBusy("");
     }
@@ -97,12 +105,13 @@ export default function GroupDetailPage() {
   }
 
   async function removeEntry(entry: GroupEntry) {
-    if (!confirm(`Remove ${entry.modelName} from ${group?.name}?`)) return;
     setBusy(entry.id);
     try {
       await api.del(`/api/groups/${encodeURIComponent(id)}/entries/${encodeURIComponent(entry.id)}`);
+      setRemovingEntry(null);
       await load();
     } catch (reason) {
+      setRemovingEntry(null);
       setError(translateInterface("Failed to remove model"));
     } finally {
       setBusy("");
@@ -111,11 +120,8 @@ export default function GroupDetailPage() {
 
   async function move(entryId: string, delta: -1 | 1) {
     if (!group) return;
-    const ids = group.entries.map((entry) => entry.id);
-    const from = ids.indexOf(entryId);
-    const to = from + delta;
-    if (from < 0 || to < 0 || to >= ids.length) return;
-    [ids[from], ids[to]] = [ids[to], ids[from]];
+    const ids = moveWithinSection(group.entries, entryId, delta);
+    if (!ids) return;
     setBusy("reorder");
     try {
       await api.put(`/api/groups/${encodeURIComponent(id)}/entries/reorder`, { entryIds: ids });
@@ -128,54 +134,52 @@ export default function GroupDetailPage() {
     }
   }
 
-  if (loading) return <DetailSkeleton label={translateInterface("Loading group")} kind="group" />;
-  if (!group) return <div><Link href="/groups" className="back-link">{translateInterface("Back to groups")}</Link><div className="notice danger" role="alert">{error || translateInterface("Group not found")}</div></div>;
+  const sections = splitByKind(group?.entries ?? []);
 
+  if (loading) return <DetailSkeleton label={translateInterface("Loading group")} kind="group" />;
+  if (!group) return <div className="page"><PageHeader back={{ href: "/groups", label: translateInterface("Back to groups") }} title={translateInterface("Model group")} />
+    <EmptyState icon="layers" title={error || translateInterface("Group not found")} actions={<Link className="btn" href="/groups">{translateInterface("Back to groups")}</Link>}><p>{translateInterface("It may have been deleted. Open the list of groups to choose another.")}</p></EmptyState></div>;
+
+  const enabledCount = group.entries.filter((entry) => entry.enabled).length;
   return (
-    <div>
-      <Link href="/groups" className="back-link">{translateInterface("Back to groups")}</Link>
-      <div className="spread page-head">
-        <div>
-          <p className="eyebrow">{translateInterface("Model group")}</p>
-          <div className="row"><h1>{group.name}</h1>{group.isDefault && <span className="badge default-badge">{translateInterface("★ Default")}</span>}</div>
-          <p className="muted">{group.entries.length} {translateInterface("models ·")}{group.entries.filter((entry) => entry.enabled).length} {translateInterface("enabled")}</p>
-        </div>
-        <div className="row">
-          {!group.isDefault && <button disabled={busy === "default"} onClick={setDefault}>{translateInterface("Set as default")}</button>}
+    <div className="page">
+      <PageHeader back={{ href: "/groups", label: translateInterface("Back to groups") }}
+        leading={<span className="lead-icon" data-tone="primary"><Icon name="layers" /></span>}
+        title={group.name}
+        meta={<span className="page-meta">{group.isDefault && <StateWord tone="success" icon="star">{translateInterface("Default group")}</StateWord>}<span className="muted">{translateInterface("{models} models, {enabled} enabled", {models: group.entries.length, enabled: enabledCount})}</span></span>}
+        actions={<>
+          <button className="btn-primary" onClick={() => setAdding(true)}><Icon name="plus" size={16} />{translateInterface("Add model")}</button>
+          {!group.isDefault && <button disabled={busy === "default"} onClick={setDefault}><Icon name="star" size={16} />{translateInterface("Set as default")}</button>}
           <button disabled={busy === "rename"} onClick={() => setRenaming(true)}>{translateInterface("Rename")}</button>
-          <button className="btn-primary" onClick={() => setAdding(true)}>{translateInterface("Add model")}</button>
-          <button className="btn-danger" disabled={group.isDefault || busy === "delete"} title={group.isDefault ? translateInterface("The default group cannot be deleted") : translateInterface("Delete group")} onClick={removeGroup}>{translateInterface("Delete")}</button>
-        </div>
-      </div>
-      <div className="notice" role="note"><strong>{translateInterface("Automatic routing aliases:")}</strong> {translateInterface("the first enabled model receives big / opus / default, the second medium / sonnet / secondary, and the third small / haiku / utility. They are accepted by the gateway but not listed by the models API.")}</div>
-      {error && <div className="notice danger" role="alert">{error}</div>}
-      <GroupRouting groupId={id} entries={group.entries} />
-      {group.entries.length === 0 ? (
-        <div className="card empty-state"><h2>{translateInterface("No models in this group")}</h2><p className="muted">{translateInterface("Add an available model to establish the first routing slot.")}</p><button className="btn-primary" onClick={() => setAdding(true)}>{translateInterface("Add model")}</button></div>
-      ) : (
-        <div className="card table-scroll">
-          <table className="group-entry-table">
-            <thead><tr><th>{translateInterface("Position")}</th><th>{translateInterface("Model")}</th><th>{translateInterface("Provider")}</th><th>{translateInterface("Alias")}</th><th>{translateInterface("Enabled")}</th><th>{translateInterface("Hidden routes")}</th><th>{translateInterface("Price / context")}</th><th></th></tr></thead>
-            <tbody>
-              {group.entries.map((entry, index) => (
-                <tr key={entry.id} className={!entry.enabled ? "disabled-row" : ""}>
-                  <td><div className="row compact"><strong>{index + 1}</strong><button className="btn-sm" aria-label={translateInterface("Move {value0} up", { value0: entry.modelName })} disabled={index === 0 || busy === "reorder"} onClick={() => move(entry.id, -1)}>↑</button><button className="btn-sm" aria-label={translateInterface("Move {value0} down", { value0: entry.modelName })} disabled={index === group.entries.length - 1 || busy === "reorder"} onClick={() => move(entry.id, 1)}>↓</button></div></td>
-                  <td><div className="model-identity"><IconAvatar iconKey={entry.modelIconKey} name={entry.modelName} /><div><strong>{entry.modelName}</strong>{entry.creator && <small className="muted">{entry.creator}</small>}{entry.needsReview && <span className="badge danger">{translateInterface("Needs review")}</span>}</div></div></td>
-                  <td><div className="model-identity"><IconAvatar iconKey={entry.providerIconKey} name={entry.providerName} /><div><strong>{entry.providerName}</strong><small className="mono muted" title={entry.rawModelId}>{entry.rawModelId}</small>{!entry.providerAvailable && <span className="error">{translateInterface("Provider not added")}</span>} {entry.catalogEntityId && <button className="btn-sm provider-change-button" disabled={busy === entry.id} onClick={() => setChangingProvider(entry)}>{translateInterface("Change provider")}</button>}</div></div></td>
-                  <td><input aria-label={translateInterface("Alias for {value0}", { value0: entry.modelName })} defaultValue={entry.alias ?? ""} disabled={busy === entry.id} onBlur={(event) => {
-                    const value = event.target.value.trim() || null;
-                    if (value !== entry.alias) updateEntry(entry, { alias: value });
-                  }} /></td>
-                  <td><input className="checkbox" type="checkbox" checked={entry.enabled} disabled={busy === entry.id} aria-label={translateInterface("Enable {value0}", { value0: entry.modelName })} onChange={(event) => updateEntry(entry, { enabled: event.target.checked })} /></td>
-                  <td><div className="badge-row">{entry.hiddenAliases.length ? entry.hiddenAliases.map((alias) => <span className="badge" key={alias}>{alias}</span>) : <span className="muted">—</span>}</div></td>
-                  <td>{formatPrice(entry.inputPrice == null ? null : Number(entry.inputPrice))} / {formatPrice(entry.outputPrice == null ? null : Number(entry.outputPrice))}<small className="muted">{formatTokens(entry.contextWindow)} {translateInterface("context")}</small></td>
-                  <td><button className="btn-sm btn-danger" disabled={busy === entry.id} onClick={() => removeEntry(entry)}>{translateInterface("Remove")}</button></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+          {!group.isDefault && <button className="icon-button danger" disabled={busy === "delete"} title={translateInterface("Delete group")} aria-label={translateInterface("Delete group")} onClick={() => setConfirmDelete(true)}><Icon name="trash" size={16} /></button>}
+        </>} />
+      {error && <div className="notice danger" role="alert"><Icon name="fail" /><div>{error}</div></div>}
+
+      <Section title={translateInterface("Models, in the order Pointer tries them")} description={translateInterface("Apps ask for a model by its name or alias. Turn a model off to keep it here without offering it.")}>
+        {group.entries.length === 0 ? (
+          <EmptyState icon="box" title={translateInterface("No models in this group")} actions={<button className="btn-primary" onClick={() => setAdding(true)}><Icon name="plus" size={16} />{translateInterface("Add model")}</button>}>
+            <p>{translateInterface("Add an available model to establish the first routing slot.")}</p>
+          </EmptyState>
+        ) : sections.chat.length > 0 && <EntryList entries={sections.chat} media={false} busy={busy} onMove={move} onUpdate={updateEntry} onRemove={setRemovingEntry} onChangeProvider={setChangingProvider} />}
+        <details className="disclosure">
+          <summary>{translateInterface("Automatic routing aliases")}<Icon name="chevron" size={16} /></summary>
+          <p className="disclosure-body help">{translateInterface("the first enabled chat model receives big / opus / default, the second medium / sonnet / secondary, and the third small / haiku / utility. They are accepted by the gateway but not listed by the models API.")}</p>
+        </details>
+      </Section>
+
+      {sections.media.length > 0 && <Section id="group-media" title={translateInterface("Image, speech and video models")} description={translateInterface("Apps call these through their own routes: /v1/images/generations, /v1/audio/transcriptions and /v1/videos. They never receive the routing aliases.")}>
+        {sections.media.some(entry => kindOf(entry) === "tts") && <p className="help">{translateInterface("Text-to-speech models are listed here but no route serves them yet.")}</p>}
+        <EntryList entries={sections.media} media busy={busy} onMove={move} onUpdate={updateEntry} onRemove={setRemovingEntry} onChangeProvider={setChangingProvider} />
+      </Section>}
+
+      <GroupRouting groupId={id} entries={sections.chat} />
+
+      {confirmDelete && <ConfirmDialog title={translateInterface("Delete {name}?", {name: group.name})} confirmLabel={translateInterface("Delete group")} busy={busy === "delete"} busyLabel={translateInterface("Deleting…")} onCancel={() => setConfirmDelete(false)} onConfirm={() => void removeGroup()}>
+        <p>{translateInterface("Its model list and routing choices are removed. Instances linked to it are left without a group until you link another.")}</p>
+      </ConfirmDialog>}
+      {removingEntry && <ConfirmDialog title={translateInterface("Remove {model}?", {model: removingEntry.modelName})} confirmLabel={translateInterface("Remove")} busy={busy === removingEntry.id} busyLabel={translateInterface("Removing…")} onCancel={() => setRemovingEntry(null)} onConfirm={() => void removeEntry(removingEntry)}>
+        <p>{translateInterface("Apps using {group} can no longer ask for this model here. You can add it again later.", {group: group.name})}</p>
+      </ConfirmDialog>}
       {adding && <AddModelModal group={group} onClose={() => setAdding(false)} onAdded={async () => { setAdding(false); await load(); }} />}
       {renaming && <RenameGroupModal group={group} busy={busy === "rename"} onClose={() => setRenaming(false)} onRename={rename} />}
       {changingProvider && <ChangeProviderModal
@@ -191,8 +195,61 @@ export default function GroupDetailPage() {
   );
 }
 
+/** One section of a group's models (chat, or image, speech and video), in the order Pointer tries them. */
+function EntryList({ entries, media, busy, onMove, onUpdate, onRemove, onChangeProvider }: {
+  entries: GroupEntry[];
+  media: boolean;
+  busy: string;
+  onMove: (entryId: string, delta: -1 | 1) => Promise<void>;
+  onUpdate: (entry: GroupEntry, changes: { alias?: string | null; enabled?: boolean }) => Promise<boolean>;
+  onRemove: (entry: GroupEntry) => void;
+  onChangeProvider: (entry: GroupEntry) => void;
+}) {
+  const translateInterface = usePointerTranslations();
+  const providerLabel = useProviderLabel();
+  const format = usePointerFormats();
+  return (
+    <ol className="list entry-list">
+      {entries.map((entry, index) => (
+        <li key={entry.id} className={`entry-row ${entry.enabled ? "" : "off"}`}>
+          <span className="entry-order">
+            <button className="icon-button" aria-label={translateInterface("Move {value0} up", { value0: entry.modelName })} disabled={index === 0 || busy === "reorder"} onClick={() => void onMove(entry.id, -1)}><Icon name="up" size={16} /></button>
+            <span className="pill-n" aria-hidden="true">{index + 1}</span>
+            <button className="icon-button" aria-label={translateInterface("Move {value0} down", { value0: entry.modelName })} disabled={index === entries.length - 1 || busy === "reorder"} onClick={() => void onMove(entry.id, 1)}><Icon name="down" size={16} /></button>
+          </span>
+          <span className="entry-main">
+            <span className="entry-model"><IconAvatar iconKey={entry.modelIconKey} name={entry.modelName} size={24} /><strong>{entry.modelName}</strong>{entry.creator && <span className="muted">{entry.creator}</span>}{entry.needsReview && <span className="tag" data-tone="warning">{translateInterface("Needs review")}</span>}</span>
+            <span className="entry-provider">
+              <IconAvatar iconKey={entry.providerIconKey} name={providerLabel(entry.providerName)} size={16} /><span>{providerLabel(entry.providerName)}</span><code title={entry.rawModelId}>{entry.rawModelId}</code>
+              {!entry.providerAvailable && <StateWord tone="danger">{translateInterface("Provider not added")}</StateWord>}
+              {entry.catalogEntityId && <button className="btn-quiet btn-sm" disabled={busy === entry.id} onClick={() => onChangeProvider(entry)}>{translateInterface("Change provider")}</button>}
+            </span>
+            <span className="entry-facts">
+              <span>{translateInterface("{input} in, {output} out", {input: format.price(entry.inputPrice == null ? null : Number(entry.inputPrice)), output: format.price(entry.outputPrice == null ? null : Number(entry.outputPrice))})}</span>
+              <span>{translateInterface("{value} context", {value: format.tokens(entry.contextWindow)})}</span>
+              {media ? <ModelKindBadge item={entry} /> : entry.hiddenAliases.length > 0 && <span className="chips" title={translateInterface("Hidden routes")}>{entry.hiddenAliases.map((alias) => <span className="chip" key={alias}>{alias}</span>)}</span>}
+            </span>
+          </span>
+          <span className="entry-alias field">
+            <label htmlFor={`alias-${entry.id}`}>{translateInterface("Alias")}</label>
+            <input id={`alias-${entry.id}`} placeholder={translateInterface("No alias")} defaultValue={entry.alias ?? ""} disabled={busy === entry.id} onBlur={(event) => {
+              const value = event.target.value.trim() || null;
+              if (value !== entry.alias) void onUpdate(entry, { alias: value });
+            }} />
+          </span>
+          <span className="entry-end">
+            <Switch checked={entry.enabled} disabled={busy === entry.id} label={translateInterface("Enable {value0}", { value0: entry.modelName })} hideLabel onChange={(checked) => void onUpdate(entry, { enabled: checked })} />
+            <button className="icon-button danger" disabled={busy === entry.id} title={translateInterface("Remove")} aria-label={translateInterface("Remove {value0}", { value0: entry.modelName })} onClick={() => onRemove(entry)}><Icon name="trash" size={16} /></button>
+          </span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function AddModelModal({ group, onClose, onAdded }: { group: GroupDetail; onClose: () => void; onAdded: () => Promise<void> }) {
   const translateInterface = usePointerTranslations();
+  const providerLabel = useProviderLabel();
 
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -278,26 +335,27 @@ function AddModelModal({ group, onClose, onAdded }: { group: GroupDetail; onClos
   return (
     <Modal title={selected ? translateInterface("Choose provider for {value0}", { value0: selected.name }) : translateInterface("Add model")} onClose={onClose}>
       {!selected ? (
-        <div>
-          <div className="field"><label htmlFor="group-model-search">{translateInterface("Search available models")}</label><input id="group-model-search" autoFocus value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Claude, GPT, Gemini…" /></div>
-          {error && <p className="error" role="alert">{error}</p>}
-          <div className="group-model-results" aria-busy={loading}>
-            {loading && models.length === 0 ? <p className="muted">{translateInterface("Loading models…")}</p> : models.length === 0 ? <p className="muted">{translateInterface("No matching available models.")}</p> : models.map((model) => {
+        <div className="form-stack">
+          <div className="field"><label htmlFor="group-model-search">{translateInterface("Search available models")}</label><div className="search-input"><Icon name="search" /><input id="group-model-search" type="search" autoFocus value={search} onChange={(event) => setSearch(event.target.value)} placeholder={translateInterface("Model or creator name")} /></div>
+            <span className="help">{translateInterface("Only models from your added providers are listed.")}</span></div>
+          {error && <div className="notice danger" role="alert"><Icon name="fail" /><div><span>{error}</span><button className="btn-sm" type="button" onClick={() => setReloadKey((value) => value + 1)}>{translateInterface("Retry")}</button></div></div>}
+          <div className="choice-list" aria-busy={loading}>
+            {loading && models.length === 0 ? <p className="help">{translateInterface("Loading models…")}</p> : models.length === 0 ? <p className="help">{translateInterface("No matching available models.")}</p> : models.map((model) => {
               const added = group.entries.some((entry) => entry.catalogEntityId === model.id);
-              return <button type="button" key={model.id} onClick={() => choose(model)}><IconAvatar iconKey={model.modelIconKey ?? model.creatorIconKey} name={model.name} /><span><strong>{model.name}</strong><small>{model.creator || translateInterface("Unknown creator")} · {model.availableProviderCount} {translateInterface("available provider")}{model.availableProviderCount === 1 ? "" : "s"}</small></span><span>{added ? translateInterface("Add another route") : translateInterface("Choose")}</span></button>;
+              return <button type="button" key={model.id} onClick={() => choose(model)}><IconAvatar iconKey={model.modelIconKey ?? model.creatorIconKey} name={model.name} /><span><strong>{model.name}</strong> <ModelKindBadge item={model} /><small>{model.creator || translateInterface("Unknown creator")}, {translateInterface("Providers: {count}", {count: model.availableProviderCount})}</small></span>{added ? <span className="tag">{translateInterface("Add another route")}</span> : <Icon name="right" size={16} className="muted" />}</button>;
             })}
           </div>
-          {models.length < total && <button className="group-load-more" type="button" disabled={loading} onClick={() => setPage((value) => value + 1)}>{loading ? translateInterface("Loading…") : translateInterface("Load more models")}</button>}
-          {error && <button className="btn-sm" type="button" onClick={() => setReloadKey((value) => value + 1)}>{translateInterface("Retry")}</button>}
+          {models.length < total && <button type="button" disabled={loading} onClick={() => setPage((value) => value + 1)}>{loading ? translateInterface("Loading…") : translateInterface("Load more models")}</button>}
         </div>
       ) : (
-        <div>
-          <button className="btn-sm" type="button" onClick={() => { setSelected(null); setProviderModelKey(""); setProviderAccountId(""); setAlias(""); }}>{translateInterface("← Back to models")}</button>
-          <div className="field"><label htmlFor="group-model-provider">{translateInterface("Provider route")}</label><select id="group-model-provider" autoFocus value={providerModelKey} onChange={(event) => { const next = event.target.value; setProviderModelKey(next); const accounts = selected.providers.find((provider) => provider.providerModelKey === next)?.accounts ?? []; setProviderAccountId(accounts.length === 1 ? accounts[0].id : ""); }}><option value="">{translateInterface("Choose provider")}</option>{selected.providers.filter((provider) => provider.available).map((provider) => <option key={provider.providerModelKey} value={provider.providerModelKey}>{provider.providerName} · {provider.rawModelId}</option>)}</select></div>
+        <div className="form-stack">
+          <button className="btn-quiet btn-sm back-button" type="button" onClick={() => { setSelected(null); setProviderModelKey(""); setProviderAccountId(""); setAlias(""); }}><Icon name="left" size={16} />{translateInterface("Back to models")}</button>
+          <div className="field"><label htmlFor="group-model-provider">{translateInterface("Provider route")}</label><select id="group-model-provider" autoFocus value={providerModelKey} onChange={(event) => { const next = event.target.value; setProviderModelKey(next); const accounts = selected.providers.find((provider) => provider.providerModelKey === next)?.accounts ?? []; setProviderAccountId(accounts.length === 1 ? accounts[0].id : ""); }}><option value="">{translateInterface("Choose provider")}</option>{selected.providers.filter((provider) => provider.available).map((provider) => <option key={provider.providerModelKey} value={provider.providerModelKey}>{providerLabel(provider.providerName)}, {provider.rawModelId}</option>)}</select></div>
           {providerModelKey && <div className="field"><label htmlFor="group-model-account">{translateInterface("Account")}</label><select id="group-model-account" value={providerAccountId} onChange={(event) => setProviderAccountId(event.target.value)}><option value="">{translateInterface("Choose account")}</option>{(selected.providers.find((provider) => provider.providerModelKey === providerModelKey)?.accounts ?? []).map((account) => <option key={account.id} value={account.id}>{account.nickname || account.id.slice(-6)}</option>)}</select></div>}
-          <div className="field"><label htmlFor="group-model-alias">{translateInterface("Public alias")}{duplicateCanonical ? translateInterface(" (required for another route)") : translateInterface(" (optional)")}</label><input id="group-model-alias" value={alias} onChange={(event) => setAlias(event.target.value)} required={duplicateCanonical} placeholder={duplicateCanonical ? translateInterface("A unique name for this {value0} route", { value0: selected.name }) : selected.name} /></div>
-          {error && <p className="error" role="alert">{error}</p>}
-          <div className="row" style={{ justifyContent: "flex-end" }}><button type="button" onClick={onClose}>{translateInterface("Cancel")}</button><button type="button" className="btn-primary" disabled={!providerModelKey || !providerAccountId || (duplicateCanonical && !alias.trim()) || busy} onClick={add}>{busy ? translateInterface("Adding…") : translateInterface("Add to group")}</button></div>
+          <div className="field"><label htmlFor="group-model-alias">{translateInterface("Public alias")}{duplicateCanonical ? translateInterface(" (required for another route)") : translateInterface(" (optional)")}</label><input id="group-model-alias" value={alias} onChange={(event) => setAlias(event.target.value)} required={duplicateCanonical} placeholder={duplicateCanonical ? translateInterface("A unique name for this {value0} route", { value0: selected.name }) : selected.name} />
+            <span className="help">{translateInterface("Apps can ask for this model by its alias as well as its name.")}</span></div>
+          {error && <div className="notice danger" role="alert"><Icon name="fail" /><div>{error}</div></div>}
+          <div className="dialog-actions"><button type="button" onClick={onClose}>{translateInterface("Cancel")}</button><button type="button" className="btn-primary" disabled={!providerModelKey || !providerAccountId || (duplicateCanonical && !alias.trim()) || busy} onClick={add}>{busy ? translateInterface("Adding…") : translateInterface("Add to group")}</button></div>
         </div>
       )}
     </Modal>
@@ -320,13 +378,13 @@ function RenameGroupModal({
   const [name, setName] = useState(group.name);
   return (
     <Modal title={translateInterface("Rename {value0}", { value0: group.name })} onClose={onClose}>
-      <form onSubmit={(event) => {
+      <form className="form-stack" onSubmit={(event) => {
         event.preventDefault();
         const value = name.trim();
         if (value) void onRename(value);
       }}>
         <div className="field"><label htmlFor="rename-group">{translateInterface("Group name")}</label><input id="rename-group" maxLength={100} required value={name} onChange={(event) => setName(event.target.value)} /></div>
-        <div className="row modal-actions"><button type="button" onClick={onClose}>{translateInterface("Cancel")}</button><button className="btn-primary" disabled={busy || !name.trim()}>{busy ? translateInterface("Saving…") : translateInterface("Save name")}</button></div>
+        <div className="dialog-actions"><button type="button" onClick={onClose}>{translateInterface("Cancel")}</button><button className="btn-primary" disabled={busy || !name.trim()}>{busy ? translateInterface("Saving…") : translateInterface("Save name")}</button></div>
       </form>
     </Modal>
   );
@@ -342,6 +400,7 @@ function ChangeProviderModal({
   onChange: (providerModelKey: string, providerAccountId: string) => Promise<boolean>;
 }) {
   const translateInterface = usePointerTranslations();
+  const providerLabel = useProviderLabel();
 
   const [detail, setDetail] = useState<CatalogDetailResponse | null>(null);
   const initialChoice = entry.providerModelKey && entry.providerAccountId
@@ -368,23 +427,24 @@ function ChangeProviderModal({
     provider.accounts.map((account) => ({
       providerModelKey: provider.providerModelKey,
       providerAccountId: account.id,
-      label: `${provider.providerName} · ${account.nickname || account.id.slice(-6)} · ${provider.rawModelId}`,
+      label: `${providerLabel(provider.providerName)}, ${account.nickname || account.id.slice(-6)}, ${provider.rawModelId}`,
     })),
   );
   return (
     <Modal title={translateInterface("Provider for {value0}", { value0: entry.modelName })} onClose={onClose}>
-      {!detail && !error ? <p className="muted">{translateInterface("Loading available providers…")}</p> : (
+      {!detail && !error ? <p className="help" role="status">{translateInterface("Loading available providers…")}</p> : (
         <div className="field">
           <label htmlFor="change-entry-provider">{translateInterface("Provider")}</label>
           <select id="change-entry-provider" autoFocus value={routeChoice} onChange={(event) => setRouteChoice(event.target.value)}>
             <option value="">{translateInterface("Choose provider account")}</option>
             {available.map((route) => <option key={`${route.providerModelKey}:${route.providerAccountId}`} value={`${route.providerModelKey}\u0000${route.providerAccountId}`}>{route.label}</option>)}
           </select>
+          <span className="help">{translateInterface("The same model through another provider or account. Its position and alias stay.")}</span>
         </div>
       )}
-      {error && <p className="error" role="alert">{error}</p>}
-      {detail && available.length === 0 && <p className="muted">{translateInterface("Add a provider offering this model before changing its route.")}</p>}
-      <div className="row modal-actions"><button type="button" onClick={onClose}>{translateInterface("Cancel")}</button><button className="btn-primary" type="button" disabled={busy || !routeChoice || routeChoice === initialChoice} onClick={async () => {
+      {error && <div className="notice danger" role="alert"><Icon name="fail" /><div>{error}</div></div>}
+      {detail && available.length === 0 && <p className="help">{translateInterface("Add a provider offering this model before changing its route.")}</p>}
+      <div className="dialog-actions"><button type="button" onClick={onClose}>{translateInterface("Cancel")}</button><button className="btn-primary" type="button" disabled={busy || !routeChoice || routeChoice === initialChoice} onClick={async () => {
         setBusy(true);
         setError("");
         try {

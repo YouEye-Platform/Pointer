@@ -96,7 +96,7 @@ async function main() {
       await writeFile(join(directory, "opencodex/config.json"), JSON.stringify(config), { flag: "wx", mode: 0o600 });
       if (codex.length) {
         const worker = fileURLToPath(new URL("./import-codex.ts", import.meta.resolve("@pointer/engine")));
-        const result = spawnSync(process.execPath, [worker], { input: JSON.stringify(codex), stdio: ["pipe", "ignore", "ignore"], env: { PATH: process.env.PATH, HOME: join(directory, "home"), OPENCODEX_HOME: join(directory, "opencodex"), CODEX_HOME: join(directory, "codex"), CLAUDE_CONFIG_DIR: join(directory, "claude"), XDG_CONFIG_HOME: join(directory, "config"), XDG_CACHE_HOME: join(directory, "cache"), XDG_DATA_HOME: join(directory, "data"), TMPDIR: join(directory, "tmp"), OCX_DISABLE_UPDATE_CHECK: "1" } });
+        const result = spawnSync(process.execPath, [worker], { input: JSON.stringify(codex), stdio: ["pipe", "ignore", "ignore"], env: { PATH: process.env.PATH, HOME: join(directory, "home"), OPENCODEX_HOME: join(directory, "opencodex"), CODEX_HOME: join(directory, "codex"), CLAUDE_CONFIG_DIR: join(directory, "claude"), XDG_CONFIG_HOME: join(directory, "config"), XDG_CACHE_HOME: join(directory, "cache"), XDG_DATA_HOME: join(directory, "data"), TMPDIR: join(directory, "tmp"), OCX_DISABLE_UPDATE_CHECK: "1", OCX_TELEMETRY: "0", DO_NOT_TRACK: "1" } });
         if (result.status !== 0) throw new Error("Offline Codex import failed");
       }
     }

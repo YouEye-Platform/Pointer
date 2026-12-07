@@ -40,7 +40,7 @@ export function safeEngineReceipt(value:any):EngineFailureReceipt|null {
     lastEventType:safeEngineEventType(value.lastEventType),events:integer(value.events),
     firstEventMs:integer(value.firstEventMs),lastEventMs:integer(value.lastEventMs),totalMs:integer(value.totalMs),
     localCancellation:['client_stream_cancel','client_request_abort'].includes(value.localCancellation) ? value.localCancellation : null,
-    engine:generation && startedAt ? {generation,startedAt,engineVersion:"2.79.0",exitCode:integer(engine.exitCode,255),
+    engine:generation && startedAt ? {generation,startedAt,engineVersion:typeof engine.engineVersion==="string" && /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(engine.engineVersion) ? engine.engineVersion : "unknown",exitCode:integer(engine.exitCode,255),
       signal:['SIGTERM','SIGKILL','SIGABRT','SIGSEGV','SIGINT','SIGHUP'].includes(engine.signal) ? engine.signal : null} : null,
     engineRequestId:typeof value.engineRequestId==='string' && /^(?:[A-F0-9]{7}|ocx-[a-f0-9]{32})$/.test(value.engineRequestId) ? value.engineRequestId : null,
     attempts:value.attempts===null ? null : projectEngineAttempts({logs:[{requestId:'receipt',attempts:value.attempts}]},'receipt'),

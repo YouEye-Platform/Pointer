@@ -7,9 +7,8 @@ import { listModelsForApiKey } from "../services/model-resolution";
 
 const app = new Hono<{ Variables: ApiKeyContext }>();
 
-app.use("*", apiKeyMiddleware);
-
-app.get("/models", async (c) => {
+// Per route, not "*": see routes/inference.ts.
+app.get("/models", apiKeyMiddleware, async (c) => {
   const apiKey = c.get("apiKey");
   const entries = await listModelsForApiKey(apiKey);
 
@@ -21,6 +20,7 @@ app.get("/models", async (c) => {
       object: "model",
       created: Math.floor(Date.now() / 1000),
       owned_by: "pointer",
+      kind: entry.kind,
       context_window: entry.contextWindow,
       max_output: entry.maxOutput,
       pricing: {

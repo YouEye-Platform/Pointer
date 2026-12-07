@@ -16,6 +16,8 @@
   "[\"src/app/(dashboard)/usage/page.tsx\",\"ID\"]": 1,
   "[\"src/app/layout.tsx\",\"Pointer \u2014 AI API gateway control surface\"]": 1,
   "[\"src/app/layout.tsx\",\"Pointer\"]": 1,
+  "[\"src/app/login/page.tsx\",\"Pointer\"]": 1,
+  "[\"src/app/register/page.tsx\",\"Pointer\"]": 1,
   "[\"src/components/EngineProviders.tsx\",\"Anthropic Messages\"]": 1,
   "[\"src/components/EngineProviders.tsx\",\"OpenAI Chat Completions\"]": 1,
   "[\"src/components/EngineProviders.tsx\",\"OpenAI Responses\"]": 1,

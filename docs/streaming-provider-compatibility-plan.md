@@ -95,7 +95,7 @@ Before release:
 
 Production acceptance:
 
-- install the matched server and web artifacts on LXC 225 with the full profile;
+- install the matched server and web artifacts in the server container with the full profile;
 - verify service, router, readiness, version and public TLS health;
 - repeat small Test Model calls against Fireworks Kimi K3, Fireworks or
   OpenRouter reasoning output, xAI and DeepInfra;

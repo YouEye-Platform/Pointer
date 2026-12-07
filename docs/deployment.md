@@ -69,9 +69,7 @@ checked by SHA-256 digest; the managed host executes the bundled
 runtime without downloading an unpinned language runtime.
 
 The managed build keeps the current `youeye.build.v1` manifest, build kind,
-validation and provenance profiles, trust boundary, output role, and supported
-executor identity. Registering that executor as public-neutral is a narrow
-external build-registry action; it is not a source change.
+validation and provenance profiles, trust boundary and output role.
 
 Pointer product licensing and trademark ownership are not established by this
 repository. Legal files must not be inferred from another product; their

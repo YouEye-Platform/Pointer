@@ -88,7 +88,7 @@ test("shows reasoning separately and completes only after a clean terminal", asy
   await expect(reasoning).toBeVisible();
   await reasoning.click();
   await expect(page.getByTestId("test-reasoning-output")).toContainText("Checking the route.");
-  await expect(page.locator(".test-result-notice[role=alert]")).toHaveCount(0);
+  await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0);
 });
 
 test("surfaces an SSE error and never reports the run as complete", async ({ page }) => {
@@ -105,7 +105,7 @@ test("surfaces an SSE error and never reports the run as complete", async ({ pag
   await page.getByRole("button", { name: "Run test" }).click();
 
   await expect(page.getByText("Failed", { exact: true })).toBeVisible();
-  await expect(page.locator(".test-result-notice[role=alert]")).toContainText("The provider stream could not be completed.");
+  await expect(page.getByRole("main").getByRole("alert")).toContainText("The provider stream could not be completed.");
   await expect(page.getByText("Complete", { exact: true })).toHaveCount(0);
   await expect(page.getByText("partial", { exact: true })).toBeVisible();
 });

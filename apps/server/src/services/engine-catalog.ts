@@ -25,6 +25,27 @@ const modelSchema = z.object({
   supportsReasoning: z.boolean().optional(),
   reasoningEfforts: z.array(z.string()).optional(),
 });
+// Reference catalog rows name models with a creator prefix; engine rows usually don't.
+const referencePrefixes = ["", "openai/", "anthropic/", "google/", "meta-llama/", "mistralai/", "deepseek/", "qwen/", "x-ai/", "z-ai/", "moonshotai/"];
+const outputModalitiesSchema = z.object({ architecture: z.object({ output_modalities: z.array(z.string()) }) });
+
+/** The reference catalog's output modalities by engine model id, when it knows the model. */
+async function referenceOutputModalities(): Promise<(id: string) => string[] | undefined> {
+  const rows = await db.select({ id: schema.modelCatalog.modelId, raw: schema.modelCatalog.rawMetadata }).from(schema.modelCatalog);
+  const byId = new Map<string, string[]>();
+  for (const row of rows) {
+    const parsed = outputModalitiesSchema.safeParse(row.raw);
+    if (parsed.success) byId.set(row.id.toLowerCase(), parsed.data.architecture.output_modalities);
+  }
+  return id => {
+    for (const prefix of referencePrefixes) {
+      const found = byId.get((prefix + id).toLowerCase());
+      if (found) return found;
+    }
+    return undefined;
+  };
+}
+
 const identity = (prefix: string, ...parts: string[]) =>
   prefix + createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32);
 
@@ -61,6 +82,7 @@ export async function syncEngineCatalog(owner: string, includeReference = true) 
   const discovered = await inventory.json() as {
     providers: z.infer<typeof providerSchema>[]; models: z.infer<typeof modelSchema>[];
   };
+  const referenceOutput = await referenceOutputModalities();
   let count = 0;
   for (const provider of discovered.providers) {
     // Custom endpoints with the same short name can represent different owners'
@@ -101,7 +123,7 @@ export async function syncEngineCatalog(owner: string, includeReference = true) 
           displayName: modelLabel(model), contextWindow: model.contextWindow ?? null,
           maxOutput: model.maxOutputTokens ?? null, supportsVision: model.inputModalities?.includes("image") ?? false,
           supportsTools: model.supportsTools ?? null,
-          rawMetadata: engineModelMetadata(model),
+          rawMetadata: engineModelMetadata(model, { outputModalities: referenceOutput(model.id) }),
         };
         await tx.insert(schema.providerModels).values(values)
           .onConflictDoUpdate({ target: schema.providerModels.id, set: values });

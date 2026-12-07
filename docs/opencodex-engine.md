@@ -80,6 +80,49 @@ provider/operator names and otherwise format recognized family spellings for
 display; upstream selectors and version suffixes remain unchanged. Such fallback
 labels are presentation, not additional model identity/capability evidence.
 
+## Image, speech and video models
+
+Each discovered model has a kind (`chat`, `image`, `speech`, `video` or `tts`),
+kept in its `raw_metadata` with no schema change. The kind comes from a
+transcription or text-to-speech model name (the engine's transcription models,
+`whisper`, `tts`, `kokoro`), else the reference catalog's output modalities (any
+text output is `chat`, so `gpt-5-image` stays a chat model), else the engine's
+image and video model name families, else the provider manifest; anything else
+is `chat`. `/v1/models` and the
+catalog API report it; chat routes, the `default`/`utility` aliases and routing
+rules take chat models only. Speech means transcription. Text-to-speech
+models have their own kind, `tts`: listed and shown, but not served yet, since
+the engine has no `/v1/audio/speech`; every route refuses them.
+
+Pointer relays `POST /v1/images/generations`, `POST /v1/images/edits`,
+`POST /v1/audio/transcriptions`, `POST /v1/videos` and
+`GET /v1/videos/{id}[/content]` to the engine after the same key, group and
+kind checks as chat. The engine sends image and transcription jobs only through
+a ChatGPT sign-in (`openai`) or an OpenAI API key (`openai-apikey`), and picks
+between them itself: while the ChatGPT connection is on, every such job goes
+through it, and the API key is used only when that connection is off. The
+ChatGPT connection is the engine's default provider, which it refuses to pause,
+so on an ordinary instance these jobs go through the ChatGPT sign-in and an
+image or transcription model from an OpenAI API key cannot be used. A request
+cannot name the connection, so Pointer relays such a job only when the key's
+group offers the model through the connection the engine will use, and records
+usage against it. When the ChatGPT sign-in cannot serve an image generation (no
+account signed in, every account cooling down or signed out) and a Google
+Antigravity connection is on, the engine makes the image there instead; usage
+is still recorded against the ChatGPT connection. Its
+`images.provider` setting for another endpoint exists only in its configuration
+file, not in the management API, so Pointer does not use it and refuses such a
+request with `media_connection_unsupported`. Video jobs go to any connection
+whose provider has `videoApi: "openai"`, with the model named
+`<connection>/<model>`. The engine keeps image and video generation models out
+of discovery; they are added as custom models of a connection.
+
+The engine seals each video job id (`video_ocx_…`) to the principal that made
+it. Engines listen on loopback only, so that principal is the same across
+engine restarts and a job can still be read after one. Pointer gives the
+caller its own handle (`video_ptr_…`), signed for one owner and instance like a
+continuation handle, and refuses any other.
+
 ## Product controls
 
 Provider detail screens expose upstream account/key selection, labels, removal,
@@ -133,8 +176,8 @@ invoke Pointer's former provider authentication/discovery handlers.
 
 ## Packaging and updates
 
-The dependency is pinned to published OpenCodex 2.79.0 (registry git head
-`beba8b7e5e479f3d8b4d404e3e47cf4aaef4d936`). No upstream source files are patched.
+The dependency is pinned to published OpenCodex 2.100.12 (registry git head
+`740109d34e36dbc3feba27fb30d427f240e9075d`). No upstream source files are patched.
 Both build paths must retain the engine package, its worker entrypoint and all
 upstream runtime assets. The headless artifact carries Bun 1.4.2. The permanent
 offline build kit and dependency store need corresponding input reconciliation
@@ -152,6 +195,26 @@ An upstream update requires reviewing public API/config changes, updating the
 exact pin and lockfile, then repeating engine HTTP, PostgreSQL lifecycle,
 packaging, provider and resource acceptance. Update merging is not automatic
 proof of compatibility.
+
+The engine state directory is not rolled back with the program. Before an
+upgrade ships, start the previous engine on a state directory the new one has
+written and check that it still lists its providers, keys, combos and custom
+models. For 2.79.0 after 2.100.12 it does: 2.79.0 drops only the fields it does
+not know (some OAuth account details, newer pacing and cost fields) and rebuilds
+its routing history from the usage log.
+
+Changes adopted with 2.100.12:
+
+- The engine can send usage telemetry once consent is given. Managed engines run
+  with `OCX_TELEMETRY=0` and `DO_NOT_TRACK=1`, and the worker refuses to start
+  without them.
+- Chat Completions responses carry `x-opencodex-request-id` too.
+- `/api/config` provider rows carry presentation-only fields that
+  `PUT /api/providers` refuses. The compatibility edit removes all of them
+  before it writes a provider back.
+- Signing in to Google Antigravity needs `acknowledgeAntigravityRisk: true`.
+  The Providers screen sends it only after the person ticks the warning about
+  that provider's terms.
 
 ## Acceptance status
 
@@ -183,7 +246,7 @@ attribution, source commit and trusted engine process generation/exit. The
 supported Responses `x-opencodex-request-id` (`ocx-` plus 32 hexadecimal digits;
 older retained IDs have seven uppercase hexadecimal digits) links a bounded
 `/api/logs` lookup to exactly one request's aggregate attempts. Other endpoints
-do not expose that header in 2.79.0 and retain an explicit correlation gap.
+do not expose that header and retain an explicit correlation gap.
 A log attempt can include several physical
 sends; per-send status/timing, provider acknowledgement and upstream WebSocket
 close details remain unavailable. Missing/ambiguous/oversized log reads preserve

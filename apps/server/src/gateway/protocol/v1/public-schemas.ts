@@ -49,32 +49,32 @@ const chatMessageSchema = z
   .superRefine((message, context) => {
     const requireContent = message.role !== "assistant";
     if (requireContent && message.content === undefined) {
-      context.addIssue({ code: z.ZodIssueCode.custom, path: ["content"], message: `${message.role} messages require content` });
+      context.addIssue({ code: "custom", path: ["content"], message: `${message.role} messages require content` });
     }
     if ((message.role === "system" || message.role === "developer" || message.role === "user") && message.content === null) {
-      context.addIssue({ code: z.ZodIssueCode.custom, path: ["content"], message: `${message.role} message content cannot be null` });
+      context.addIssue({ code: "custom", path: ["content"], message: `${message.role} message content cannot be null` });
     }
     if (message.role !== "assistant" && message.tool_calls !== undefined) {
-      context.addIssue({ code: z.ZodIssueCode.custom, path: ["tool_calls"], message: "tool_calls are valid only on assistant messages" });
+      context.addIssue({ code: "custom", path: ["tool_calls"], message: "tool_calls are valid only on assistant messages" });
     }
     if (message.role !== "assistant" && message.reasoning_content !== undefined) {
-      context.addIssue({ code: z.ZodIssueCode.custom, path: ["reasoning_content"], message: "reasoning_content is valid only on assistant messages" });
+      context.addIssue({ code: "custom", path: ["reasoning_content"], message: "reasoning_content is valid only on assistant messages" });
     }
     if (message.role !== "assistant" && message.reasoning_details !== undefined) {
-      context.addIssue({ code: z.ZodIssueCode.custom, path: ["reasoning_details"], message: "reasoning_details is valid only on assistant messages" });
+      context.addIssue({ code: "custom", path: ["reasoning_details"], message: "reasoning_details is valid only on assistant messages" });
     }
     if (message.role === "tool" && message.tool_call_id === undefined) {
-      context.addIssue({ code: z.ZodIssueCode.custom, path: ["tool_call_id"], message: "tool messages require tool_call_id" });
+      context.addIssue({ code: "custom", path: ["tool_call_id"], message: "tool messages require tool_call_id" });
     }
     if (message.role !== "tool" && message.tool_call_id !== undefined) {
-      context.addIssue({ code: z.ZodIssueCode.custom, path: ["tool_call_id"], message: "tool_call_id is valid only on tool messages" });
+      context.addIssue({ code: "custom", path: ["tool_call_id"], message: "tool_call_id is valid only on tool messages" });
     }
     if (message.role === "function") {
       if (!message.name) {
-        context.addIssue({ code: z.ZodIssueCode.custom, path: ["name"], message: "function messages require name" });
+        context.addIssue({ code: "custom", path: ["name"], message: "function messages require name" });
       }
       if (message.content !== undefined && message.content !== null && typeof message.content !== "string") {
-        context.addIssue({ code: z.ZodIssueCode.custom, path: ["content"], message: "function message content must be a string or null" });
+        context.addIssue({ code: "custom", path: ["content"], message: "function message content must be a string or null" });
       }
     }
   });
@@ -388,7 +388,7 @@ export const googlePartSchema = z
     ].filter((value) => value !== undefined);
     if (payloads.length !== 1) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "Google content parts require exactly one payload field",
       });
     }
@@ -437,7 +437,7 @@ export const googleGenerateContentRequestSchema = z
     safetySettings: z.array(jsonRecord).max(128).optional(),
     cachedContent: z.string().max(4096).optional(),
     generationConfig: googleGenerationConfigSchema.optional(),
-    labels: z.record(z.string().max(1024)).optional(),
+    labels: z.record(z.string(), z.string().max(1024)).optional(),
   })
   .catchall(jsonValueSchema);
 export type GoogleGenerateContentRequest = z.infer<

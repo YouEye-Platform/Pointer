@@ -8,26 +8,85 @@ import { useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { StatsResponse } from "@/lib/stats";
 import { InstanceApiKeys } from "@/components/InstanceApiKeys";
+import { Confidence, ConfirmDialog, EmptyState, Icon, PageHeader, Section, Stat, StateWord, Switch } from "@/components/ui";
+import { useProviderLabel } from "@/lib/provider-names";
 
-interface InstanceDetail { id: string; name: string; color: string; icon: string; modelGroupId: string | null; models: Array<{ id: string; modelId: string; providerId: string; alias: string | null; priority: number; enabled: boolean; source: string }>; groupEntries: Array<{ id: string; modelId: string; providerId: string; alias: string | null; position: number }>; keys: Array<{ id: string; name: string; keyPreview: string; requestCount: number; revoked: boolean }> }
+interface InstanceDetail { id: string; name: string; color: string; icon: string; modelGroupId: string | null; models: Array<{ id: string; modelId: string; providerId: string; providerName: string | null; alias: string | null; priority: number; enabled: boolean; source: string }>; groupEntries: Array<{ id: string; modelId: string; providerId: string; providerName: string | null; alias: string | null; position: number }>; keys: Array<{ id: string; name: string; keyPreview: string; requestCount: number; revoked: boolean }> }
 interface Group { id: string; name: string }
+/** How a direct model was added: typed in on this page, or switched on from a provider's models. */
+const MODEL_SOURCES: Record<string, string> = { custom: "Added here", provider: "From the provider" };
 export default function InstanceDetailPage() {
   const translateInterface = usePointerTranslations();
+  const providerLabel = useProviderLabel();
   const format = usePointerFormats();
   const { metric } = format;
 
   const id = decodeURIComponent(String(useParams().id)); const [item, setItem] = useState<InstanceDetail | null>(null); const [groups, setGroups] = useState<Group[]>([]); const [stats, setStats] = useState<StatsResponse | null>(null); const [error, setError] = useState(""); const [modelId, setModelId] = useState(""); const [providerId, setProviderId] = useState("");
+  const [removing, setRemoving] = useState<InstanceDetail["models"][number] | null>(null); const [removingBusy, setRemovingBusy] = useState(false);
   async function load() { try { const [detail, groupRows, performance] = await Promise.all([api.get<InstanceDetail>(`/api/instances/${encodeURIComponent(id)}`), api.get<Group[]>("/api/groups"), api.get<StatsResponse>(`/api/stats/instance/${encodeURIComponent(id)}?days=30`)]); setItem(detail); setGroups(groupRows); setStats(performance); } catch (reason) { setError(translateInterface("Failed to load instance")); } }
   useEffect(() => { load(); }, [id]);
   async function save() { if (!item) return; try { await api.put(`/api/instances/${encodeURIComponent(id)}`, { name: item.name, color: item.color, modelGroupId: item.modelGroupId }); await load(); } catch (reason) { setError(translateInterface("Save failed")); } }
   async function addModel(event: React.FormEvent) { event.preventDefault(); try { await api.post(`/api/instances/${encodeURIComponent(id)}/models`, { modelId, providerId, source: "custom" }); setModelId(""); setProviderId(""); await load(); } catch (reason) { setError(translateInterface("Add failed")); } }
-  async function updateModel(model: InstanceDetail["models"][number], changes: Partial<InstanceDetail["models"][number]>) { await api.put(`/api/instances/${encodeURIComponent(id)}/models/${model.id}`, changes); await load(); }
-  async function removeModel(model: InstanceDetail["models"][number]) { await api.del(`/api/instances/${encodeURIComponent(id)}/models/${model.id}`); await load(); }
-  if (!item) return error ? <div role="alert" className="notice danger">{error}</div> : <DetailSkeleton label={translateInterface("Loading instance")} kind="instance" />;
-  return <div><Link className="back-link" href="/instances">{translateInterface("Instances/API")}</Link><div className="page-head"><p className="eyebrow">{translateInterface("Routing workspace")}</p><h1>{item.name}</h1><span className="mono muted">{item.id}</span></div>{error && <div className="notice danger">{error}</div>}
-    <div className="detail-grid"><section className="card"><h2>{translateInterface("Settings")}</h2><div className="stack"><div className="field"><label htmlFor="instance-name">{translateInterface("Name")}</label><input id="instance-name" value={item.name} onChange={(event) => setItem({ ...item, name: event.target.value })} /></div><div className="field"><label htmlFor="instance-color">{translateInterface("Color")}</label><input id="instance-color" type="color" value={item.color} onChange={(event) => setItem({ ...item, color: event.target.value })} /></div><div className="field"><label htmlFor="instance-group">{translateInterface("Model group")}</label><select id="instance-group" value={item.modelGroupId || ""} onChange={(event) => setItem({ ...item, modelGroupId: event.target.value || null })}><option value="">{translateInterface("No group")}</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></div><button className="btn-primary" onClick={save}>{translateInterface("Save settings")}</button></div></section><section className="card"><h2>{translateInterface("30-day performance")}</h2><dl><div><dt>{translateInterface("Requests")}</dt><dd>{format.number(stats?.sample.requests ?? 0)} ({translateInterface(stats?.sample.confidence ?? "low")})</dd></div><div><dt>{translateInterface("Latency p50")}</dt><dd>{metric(stats?.latency.p50 ?? null, " ms")}</dd></div><div><dt>{translateInterface("TTFB p50")}</dt><dd>{metric(stats?.ttfb.p50 ?? null, " ms")}</dd></div><div><dt>{translateInterface("Throughput")}</dt><dd>{metric(stats?.throughput.avg ?? null, " t/s")}</dd></div></dl></section></div>
-    <section style={{ marginTop: 24 }}><h2>{translateInterface("Inherited group models")}</h2><div className="card table-scroll"><table><thead><tr><th>{translateInterface("Model")}</th><th>{translateInterface("Provider")}</th><th>{translateInterface("Alias")}</th><th>{translateInterface("Position")}</th></tr></thead><tbody>{item.groupEntries.length ? item.groupEntries.map((entry) => <tr key={entry.id}><td>{entry.modelId}</td><td>{entry.providerId}</td><td>{entry.alias || "-"}</td><td>{entry.position}</td></tr>) : <tr><td colSpan={4} className="muted">{translateInterface("No inherited models.")}</td></tr>}</tbody></table></div></section>
-    <section style={{ marginTop: 24 }}><h2>{translateInterface("Direct and provider models")}</h2><form className="row card" onSubmit={addModel}><input value={modelId} onChange={(event) => setModelId(event.target.value)} placeholder={translateInterface("Canonical or raw model ID")} aria-label={translateInterface("Canonical or raw model ID")} required /><input value={providerId} onChange={(event) => setProviderId(event.target.value)} placeholder={translateInterface("Provider ID")} aria-label={translateInterface("Provider ID")} required /><button className="btn-primary">{translateInterface("Add model")}</button></form><div className="card table-scroll"><table><thead><tr><th>{translateInterface("Model")}</th><th>{translateInterface("Provider")}</th><th>{translateInterface("Alias")}</th><th>{translateInterface("Priority")}</th><th>{translateInterface("Enabled")}</th><th></th></tr></thead><tbody>{item.models.map((model) => <tr key={model.id}><td>{model.modelId}<div className="muted">{model.source}</div></td><td>{model.providerId}</td><td><input defaultValue={model.alias || ""} onBlur={(event) => updateModel(model, { alias: event.target.value })} aria-label={translateInterface("Alias for {value0}", {value0: model.modelId})} /></td><td><input type="number" defaultValue={model.priority} onBlur={(event) => updateModel(model, { priority: Number(event.target.value) })} aria-label={translateInterface("Priority for {value0}", {value0: model.modelId})} /></td><td><input type="checkbox" checked={model.enabled} onChange={(event) => updateModel(model, { enabled: event.target.checked })} aria-label={translateInterface("Enabled for {value0}", {value0: model.modelId})} /></td><td><button className="btn-danger btn-sm" onClick={() => removeModel(model)}>{translateInterface("Remove")}</button></td></tr>)}</tbody></table></div></section>
+  async function updateModel(model: InstanceDetail["models"][number], changes: Partial<InstanceDetail["models"][number]>) { try { await api.put(`/api/instances/${encodeURIComponent(id)}/models/${model.id}`, changes); await load(); } catch (reason) { setError(translateInterface("Save failed")); } }
+  async function removeModel(model: InstanceDetail["models"][number]) { setRemovingBusy(true); try { await api.del(`/api/instances/${encodeURIComponent(id)}/models/${model.id}`); setRemoving(null); await load(); } catch (reason) { setRemoving(null); setError(translateInterface("Remove failed")); } finally { setRemovingBusy(false); } }
+  if (!item) return error ? <div className="page"><PageHeader back={{ href: "/instances", label: translateInterface("Instances and keys") }} title={translateInterface("Instance")} /><EmptyState icon="key" title={error} actions={<button onClick={() => { setError(""); void load(); }}>{translateInterface("Retry")}</button>} /></div> : <DetailSkeleton label={translateInterface("Loading instance")} kind="instance" />;
+  const group = groups.find((row) => row.id === item.modelGroupId);
+  return <div className="page">
+    <PageHeader back={{ href: "/instances", label: translateInterface("Instances and keys") }}
+      leading={<span className="swatch lg" style={{ background: item.color }} aria-hidden="true" />}
+      title={item.name}
+      meta={<span className="page-meta"><code className="muted">{item.id}</code>{group ? <span className="muted"><Icon name="layers" size={14} /> {group.name}</span> : <StateWord tone="warning">{translateInterface("No group")}</StateWord>}</span>}
+      actions={<a className="btn" href="#api-keys"><Icon name="key" size={16} />{translateInterface("API keys")}</a>} />
+    {error && <div className="notice danger" role="alert"><Icon name="fail" /><div>{error}</div></div>}
+
+    <Section title={translateInterface("30-day performance")}>
+      <div className="stats compact" role="group" aria-label={translateInterface("30-day performance")}>
+        <Stat label={translateInterface("Requests")} value={format.number(stats?.sample.requests ?? 0)} note={<Confidence level={stats?.sample.confidence ?? "low"} />} />
+        <Stat label={translateInterface("Latency p50")} value={metric(stats?.latency.p50 ?? null, " ms")} />
+        <Stat label={translateInterface("TTFB p50")} value={metric(stats?.ttfb.p50 ?? null, " ms")} note={translateInterface("Time to the first words")} />
+        <Stat label={translateInterface("Throughput")} value={metric(stats?.throughput.avg ?? null, " t/s")} />
+      </div>
+    </Section>
+
+    <div className="two-col">
+      <Section title={translateInterface("Settings")}>
+        <form className="form-stack settings-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+          <div className="field"><label htmlFor="instance-name">{translateInterface("Name")}</label><input id="instance-name" value={item.name} onChange={(event) => setItem({ ...item, name: event.target.value })} /></div>
+          <div className="field"><label htmlFor="instance-group">{translateInterface("Model group")}</label><select id="instance-group" value={item.modelGroupId || ""} onChange={(event) => setItem({ ...item, modelGroupId: event.target.value || null })}><option value="">{translateInterface("No group")}</option>{groups.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}</select>
+            <span className="help">{translateInterface("The models this app may use, in order.")}</span></div>
+          <div className="field narrow"><label htmlFor="instance-color">{translateInterface("Color")}</label><input id="instance-color" className="color-input" type="color" value={item.color} onChange={(event) => setItem({ ...item, color: event.target.value })} />
+            <span className="help">{translateInterface("Marks this app in charts and lists.")}</span></div>
+          <div className="form-actions"><button className="btn-primary">{translateInterface("Save settings")}</button></div>
+        </form>
+      </Section>
+
+      <Section title={translateInterface("Inherited group models")} description={group ? translateInterface("From {group}. Change them on the group's page.", {group: group.name}) : undefined}
+        actions={group ? <Link className="btn btn-sm" href={`/groups/${encodeURIComponent(group.id)}`}>{translateInterface("Open group")}</Link> : undefined}>
+        {item.groupEntries.length ? <ol className="list order-list">{item.groupEntries.map((entry, index) => <li key={entry.id}><span className="pill-n">{index + 1}</span><span className="grow"><strong>{entry.alias || entry.modelId}</strong> <span className="muted">{entry.alias ? `${entry.modelId}, ` : ""}{entry.providerName ? providerLabel(entry.providerName) : entry.providerId}</span></span></li>)}</ol>
+          : <p className="help">{translateInterface("No inherited models.")}</p>}
+      </Section>
+    </div>
+
+    <Section title={translateInterface("Direct and provider models")} description={translateInterface("Models added to this instance only, on top of its group.")}>
+      <form className="inline-form" onSubmit={addModel}>
+        <div className="field"><label htmlFor="direct-model">{translateInterface("Canonical or raw model ID")}</label><input id="direct-model" value={modelId} onChange={(event) => setModelId(event.target.value)} required /></div>
+        <div className="field"><label htmlFor="direct-provider">{translateInterface("Provider ID")}</label><input id="direct-provider" value={providerId} onChange={(event) => setProviderId(event.target.value)} required /></div>
+        <button className="btn-primary"><Icon name="plus" size={16} />{translateInterface("Add model")}</button>
+      </form>
+      {item.models.length === 0 ? <p className="help">{translateInterface("No direct models. The group's models are enough for most apps.")}</p> : <ul className="list">{item.models.map((model) => <li key={model.id} className={`entry-row direct ${model.enabled ? "" : "off"}`}>
+        <span className="entry-main"><span className="entry-model"><strong>{model.modelId}</strong></span><span className="entry-provider"><span>{model.providerName ? providerLabel(model.providerName) : model.providerId}</span>{MODEL_SOURCES[model.source] && <span className="tag">{translateInterface(MODEL_SOURCES[model.source])}</span>}</span></span>
+        <span className="entry-alias field"><label htmlFor={`direct-alias-${model.id}`}>{translateInterface("Alias")}</label><input id={`direct-alias-${model.id}`} placeholder={translateInterface("No alias")} defaultValue={model.alias || ""} onBlur={(event) => updateModel(model, { alias: event.target.value })} /></span>
+        <span className="entry-alias field narrow-num"><label htmlFor={`direct-priority-${model.id}`}>{translateInterface("Priority")}</label><input id={`direct-priority-${model.id}`} type="number" defaultValue={model.priority} onBlur={(event) => updateModel(model, { priority: Number(event.target.value) })} /></span>
+        <span className="entry-end">
+          <Switch checked={model.enabled} hideLabel label={translateInterface("Enabled for {value0}", {value0: model.modelId})} onChange={(checked) => updateModel(model, { enabled: checked })} />
+          <button className="icon-button danger" title={translateInterface("Remove")} aria-label={translateInterface("Remove {value0}", { value0: model.modelId })} onClick={() => setRemoving(model)}><Icon name="trash" size={16} /></button>
+        </span>
+      </li>)}</ul>}
+    </Section>
+
     <InstanceApiKeys instanceId={item.id} instanceName={item.name} />
+    {removing && <ConfirmDialog title={translateInterface("Remove {model}?", {model: removing.modelId})} confirmLabel={translateInterface("Remove")} busy={removingBusy} busyLabel={translateInterface("Removing…")} onCancel={() => setRemoving(null)} onConfirm={() => void removeModel(removing)}>
+      <p>{translateInterface("{instance} can no longer ask for this model, unless its group offers it.", {instance: item.name})}</p>
+    </ConfirmDialog>}
   </div>;
 }

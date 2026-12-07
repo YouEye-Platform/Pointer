@@ -9,6 +9,7 @@ import { sourceTtlMs } from "../services/sources/config";
 import { projectCatalogAvailability } from "../services/catalog-availability";
 import { catalogSortDirection } from "../services/catalog-sort";
 import { calculateCatalogRankings, compareRecommended } from "../services/catalog-ranking";
+import { isModelKind, resolveModelKind, storedModelKind } from "../services/model-kind";
 
 const app = new Hono<{ Variables: { user: AuthUser } }>();
 app.use("*", authMiddleware);
@@ -37,6 +38,7 @@ export async function loadCatalog(userId?: string) {
       providers,
       providerModels,
       availableAccountModels,
+      referenceOutputs,
     ] = await Promise.all([
       tx.select().from(schema.catalogGenerationEntities).where(eq(schema.catalogGenerationEntities.generationId, active.id)),
       tx.select().from(schema.catalogGenerationProviderRoutes).where(eq(schema.catalogGenerationProviderRoutes.generationId, active.id)),
@@ -65,8 +67,14 @@ export async function loadCatalog(userId?: string) {
             sql`(${schema.providerKeys.id} is not null or ${schema.providerAccounts.engineProvider} is not null)`,
           ))
         : Promise.resolve([]),
+      tx.select({
+        modelId: schema.modelCatalog.modelId,
+        output: sql<unknown>`${schema.modelCatalog.rawMetadata}->'architecture'->'output_modalities'`,
+      }).from(schema.modelCatalog),
     ]);
     const supported = new Set(links.map((link) => link.entityId));
+    const referenceOutputById = new Map(referenceOutputs.flatMap((row) => Array.isArray(row.output)
+      ? [[row.modelId.toLowerCase(), row.output.filter((value): value is string => typeof value === "string")] as const] : []));
     const providersById = new Map(providers.map((provider) => [provider.id, provider]));
     const providerModelsById = new Map(providerModels.map((model) => [model.id, model]));
     const availableProviderModelKeys = new Set(availableAccountModels.map((row) => row.providerModelId));
@@ -124,6 +132,12 @@ export async function loadCatalog(userId?: string) {
             .sort((left, right) => (left.nickname ?? "").localeCompare(right.nickname ?? "") || left.id.localeCompare(right.id)),
         }))
         .sort((left, right) => left.providerName.localeCompare(right.providerName) || left.rawModelId.localeCompare(right.rawModelId));
+      // What the model makes: its connected routes say (an available one first);
+      // a reference-only model falls back to what the reference and its id state.
+      const kindRoute = providerRows.find((route) => route.available) ?? providerRows[0];
+      const kind = kindRoute
+        ? storedModelKind(providerModelsById.get(kindRoute.providerModelKey)?.rawMetadata)
+        : resolveModelKind({ id: entity.entityId, outputModalities: referenceOutputById.get(entity.entityId.toLowerCase()) });
       const benchmarkRows = benchmarks.filter((benchmark) => benchmark.entityId === entity.entityId).map((benchmark) => ({
         id: `${benchmark.benchmarkId}:${benchmark.sourceModel}`,
         benchmarkId: benchmark.benchmarkId,
@@ -164,6 +178,7 @@ export async function loadCatalog(userId?: string) {
           creator: organization?.canonicalName ?? null,
         }),
         description: entity.description,
+        kind,
         contextWindow: entity.contextWindow,
         maxOutput: entity.maxOutput,
         capabilities: {
@@ -292,6 +307,8 @@ app.get("/", async (c) => {
   const provider = c.req.query("provider")?.trim();
   const availability = c.req.query("availability") ?? "all";
   const source = c.req.query("source")?.trim();
+  const kind = c.req.query("kind")?.trim();
+  if (isModelKind(kind)) items = items.filter((item) => item.kind === kind);
   if (search) items = items.filter((item) => item.name.toLowerCase().includes(search)
     || item.id.toLowerCase().includes(search)
     || item.aliases.some((alias) => alias.alias.toLowerCase().includes(search)));
