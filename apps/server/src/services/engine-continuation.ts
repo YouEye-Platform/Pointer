@@ -37,6 +37,20 @@ export class ContinuationScope {
 
   cacheKey(value: string): string { return this.sign("cache:" + value); }
 
+  /** A video job handle for this instance only; another app's key cannot read the job. */
+  encodeVideo(value: string): string {
+    const encoded = Buffer.from(value).toString("base64url");
+    return `video_ptr_${encoded}.${this.sign("video:" + encoded)}`;
+  }
+
+  decodeVideo(value: unknown): string {
+    if (typeof value !== "string" || value.length > 16384) throw new Error("Invalid video handle");
+    const match = /^video_ptr_([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/.exec(value);
+    if (!match || !timingSafeEqual(Buffer.from(match[2]!), Buffer.from(this.sign("video:" + match[1]!))))
+      throw new Error("Invalid video handle");
+    return Buffer.from(match[1]!, "base64url").toString("utf8");
+  }
+
   /** Forward only protocol metadata and a private instance-scoped conversation. */
   requestHeaders(source: Headers, requestId: string): Headers {
     const headers = new Headers();

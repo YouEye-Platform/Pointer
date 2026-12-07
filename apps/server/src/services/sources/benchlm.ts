@@ -12,7 +12,7 @@ import {
 
 const MODELS_URL = "https://benchlm.ai/data/models.json";
 
-const rowSchema = z.object({
+const rowSchema = z.looseObject({
   slug: z.string().optional(),
   canonicalModelKey: z.string().optional(),
   model: z.string().optional(),
@@ -23,11 +23,11 @@ const rowSchema = z.object({
   displayScore: z.union([z.number(), z.string()]).nullable().optional(),
   provisionalDisplayScore: z.union([z.number(), z.string()]).nullable().optional(),
   overallRank: z.union([z.number(), z.string()]).nullable().optional(),
-  scores: z.record(z.unknown()).optional(),
-  ranking: z.record(z.unknown()).optional(),
-  coverage: z.record(z.unknown()).optional(),
-  benchmarks: z.record(z.unknown()).optional(),
-}).passthrough();
+  scores: z.record(z.string(), z.unknown()).optional(),
+  ranking: z.record(z.string(), z.unknown()).optional(),
+  coverage: z.record(z.string(), z.unknown()).optional(),
+  benchmarks: z.record(z.string(), z.unknown()).optional(),
+});
 
 const finiteNumber = (value: unknown): number | null => {
   const parsed = Number(value);

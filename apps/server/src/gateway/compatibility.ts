@@ -219,14 +219,14 @@ export const featureCompatibilitySchema = z
   .superRefine((finding, context) => {
     if (finding.code !== FINDING_CODE_BY_STATE[finding.state]) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: `Finding code ${finding.code} does not match state ${finding.state}`,
         path: ["code"],
       });
     }
     if (finding.message !== FINDING_MESSAGE_BY_STATE[finding.state]) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: `Finding message does not match state ${finding.state}`,
         path: ["message"],
       });
@@ -260,7 +260,7 @@ export const featureCompatibilityListSchema = z
       const key = assessment.path;
       if (seen.has(key)) {
         context.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           message: `Duplicate compatibility finding path ${key}`,
           path: [index, "path"],
         });
@@ -269,7 +269,7 @@ export const featureCompatibilityListSchema = z
     }
     if (!assessments.some((assessment) => assessment.feature.id === "operation")) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "Compatibility findings must include the requested operation",
       });
     }
@@ -294,7 +294,7 @@ export const requestedGatewayFeatureListSchema = z
     for (const [index, requested] of requestedFeatures.entries()) {
       if (seen.has(requested.path)) {
         context.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           message: `Duplicate requested feature path ${requested.path}`,
           path: [index, "path"],
         });
@@ -303,7 +303,7 @@ export const requestedGatewayFeatureListSchema = z
     }
     if (!requestedFeatures.some((requested) => requested.feature.id === "operation")) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "Requested features must include the requested operation",
       });
     }
@@ -409,7 +409,7 @@ export const compatibilityEvaluationSchema = z
         assessedFeature.version !== requestedFeature.version
       ) {
         context.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           message: `Requested feature ${path} is missing a matching assessment`,
           path: ["findings"],
         });
@@ -418,7 +418,7 @@ export const compatibilityEvaluationSchema = z
     for (const path of findingsByPath.keys()) {
       if (!requestedByPath.has(path)) {
         context.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           message: `Compatibility finding ${path} was not requested`,
           path: ["findings"],
         });
@@ -429,7 +429,7 @@ export const compatibilityEvaluationSchema = z
     );
     if (evaluation.result !== aggregate) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "Aggregate result does not match compatibility findings",
         path: ["result"],
       });
@@ -444,7 +444,7 @@ export const compatibilityEvaluationSchema = z
     );
     if (evaluation.accepted !== accepted) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "Accepted flag does not match compatibility policy",
         path: ["accepted"],
       });
@@ -462,7 +462,7 @@ export const compatibilityEvaluationSchema = z
       JSON.stringify(expectedWarnings.sort(compareWarnings))
     ) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "Warnings do not match permitted lossy or unknown findings",
         path: ["warnings"],
       });
@@ -802,6 +802,14 @@ const retryAfterMsSchema = z.number().int().min(0).max(86_400_000);
 const rateLimitRemainingSchema = z.number().int().min(0).max(1_000_000_000);
 const rateLimitResetAtSchema = z.string().datetime({ offset: true });
 
+// zod 4 accepts only ±HH:MM offsets; zod 3 also took ±HH and ±HHMM, which some
+// upstreams send in x-ratelimit-reset-at. Write those with the colon first.
+function withColonOffset(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const match = /^(.+T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)([+-]\d{2})(\d{2})?$/.exec(value);
+  return match ? `${match[1]}${match[2]}:${match[3] ?? "00"}` : value;
+}
+
 export const safeUpstreamDiagnosticSchema = z
   .object({
     diagnosticVersion: z.literal("1"),
@@ -821,7 +829,7 @@ export const safeUpstreamDiagnosticSchema = z
   .superRefine((diagnostic, context) => {
     if (diagnostic.message !== UPSTREAM_ERROR_MESSAGES[diagnostic.errorClass]) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "Diagnostic message does not match the normalized error class",
         path: ["message"],
       });
@@ -836,7 +844,7 @@ export const safeUpstreamDiagnosticSchema = z
       ] as const) {
         if (diagnostic[field] !== null) {
           context.addIssue({
-            code: z.ZodIssueCode.custom,
+            code: "custom",
             message: "Upstream metadata requires an adapter allowlist",
             path: [field],
           });
@@ -893,7 +901,7 @@ export function extractAllowlistedUpstreamMetadata(
     readHeaderValue(headers, "x-request-id"),
   );
   const rateLimitResetAt = rateLimitResetAtSchema.safeParse(
-    readHeaderValue(headers, "x-ratelimit-reset-at"),
+    withColonOffset(readHeaderValue(headers, "x-ratelimit-reset-at")),
   );
   const metadata = {
     upstreamCode: code.success ? code.data : null,

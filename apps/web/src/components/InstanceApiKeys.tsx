@@ -4,6 +4,7 @@ import { TableSkeleton } from "@/components/LoadingSkeleton";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { Modal } from "@/components/Modal";
+import { ConfirmDialog, EmptyState, Icon, Section, StateWord } from "@/components/ui";
 import Link from "next/link";
 
 interface ApiKey {
@@ -57,58 +58,37 @@ export function InstanceApiKeys({ instanceId, instanceName }: { instanceId: stri
 
 
   return (
-    <section className="instance-keys" id="api-keys" aria-labelledby="instance-keys-title">
-      <div className="section-head">
-        <div>
-          <h2 id="instance-keys-title">{translateInterface("API keys")}</h2>
-          <p className="muted">
-            {translateInterface("Keys for {instance}. Use them to authenticate requests to {endpoint}.", {instance: instanceName, endpoint: "/v1/*"})}
-          </p>
-        </div>
-        <button className="btn-primary" onClick={() => setCreating(true)}>
-          {translateInterface("New key")}
-        </button>
-      </div>
+    <Section id="api-keys" title={translateInterface("API keys")} description={translateInterface("Keys for {instance}. Use them to authenticate requests to {endpoint}.", {instance: instanceName, endpoint: "/v1/*"})}
+      actions={<button className="btn-primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} />{translateInterface("New key")}</button>}>
+      {error && <div className="notice danger" role="alert"><Icon name="fail" /><div>{error}</div></div>}
 
-      {error && <div className="error" style={{ marginBottom: 12 }}>{error}</div>}
-
-      <div className="card table-scroll">
-        {loading ? (
-          <TableSkeleton label={translateInterface("Loading instance API keys")} bare columns={[translateInterface("Name"), translateInterface("Key"), translateInterface("Requests"), translateInterface("Status"), ""]} />
-        ) : keys.length === 0 ? (
-          <p className="muted">{translateInterface("No API keys yet.")}</p>
-        ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>{translateInterface("Name")}</th>
-                <th>{translateInterface("Key")}</th>
-                <th>{translateInterface("Requests")}</th>
-                <th>{translateInterface("Status")}</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {keys.map((k) => (
-                <tr key={k.id}>
-                  <td><Link href={`/keys/${encodeURIComponent(k.id)}`}><strong>{k.name}</strong></Link></td>
-                  <td className="mono">{k.keyPreview}</td>
-                  <td>{new Intl.NumberFormat(translateInterface.locale).format(k.requestCount)}</td>
-                  <td>{k.revoked ? <span className="error">{translateInterface("revoked")}</span> : <span className="success">{translateInterface("active")}</span>}</td>
-                  <td style={{ textAlign: "right" }}>
-                    <Link className="btn-sm" href={`/keys/${encodeURIComponent(k.id)}`}>{translateInterface("Details")}</Link>{" "}
-                    {!k.revoked && (
-                      <button className="btn-sm btn-danger" onClick={() => setRevoking(k)}>
-                        {translateInterface("Revoke")}
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+      {loading ? (
+        <TableSkeleton label={translateInterface("Loading instance API keys")} bare columns={[translateInterface("Name"), translateInterface("Key"), translateInterface("Requests"), translateInterface("Status"), ""]} />
+      ) : keys.length === 0 ? (
+        <EmptyState icon="key" title={translateInterface("No API keys yet.")} actions={<button className="btn-primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} />{translateInterface("New key")}</button>}>
+          <p>{translateInterface("Make a key, then paste it into the app's settings as its API key.")}</p>
+        </EmptyState>
+      ) : (
+        <ul className="list" aria-label={translateInterface("API keys")}>
+          {keys.map((k) => (
+            <li className={`list-row wide ${k.revoked ? "off" : ""}`} key={k.id}>
+              <span className="row-lead"><span className="lead-icon"><Icon name="key" /></span></span>
+              <span className="row-main">
+                <Link href={`/keys/${encodeURIComponent(k.id)}`}><strong>{k.name}</strong></Link>
+                <code className="row-sub">{k.keyPreview}</code>
+              </span>
+              <span className="row-meta">
+                {k.revoked ? <StateWord tone="danger">{translateInterface("Revoked")}</StateWord> : <StateWord tone="success">{translateInterface("Active")}</StateWord>}
+                <span>{translateInterface("{count} requests", {count: k.requestCount})}</span>
+              </span>
+              <span className="row-end">
+                <Link className="btn btn-sm" href={`/keys/${encodeURIComponent(k.id)}`}>{translateInterface("Details")}</Link>
+                {!k.revoked && <button className="btn-sm btn-quiet danger" onClick={() => setRevoking(k)}>{translateInterface("Revoke")}</button>}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
 
       {creating && (
         <CreateKeyModal
@@ -126,33 +106,22 @@ export function InstanceApiKeys({ instanceId, instanceName }: { instanceId: stri
 
       {newKey && (
         <Modal title={translateInterface("API key created")} onClose={() => setNewKey(null)}>
-          <p className="muted" style={{ marginBottom: 10 }}>
-            {translateInterface("Copy this key now — it is stored only as a hash and cannot be shown again.")}
-          </p>
-          <div className="card mono" style={{ wordBreak: "break-all", background: "var(--bg)" }}>
-            {newKey}
-          </div>
-          <div className="row" style={{ justifyContent: "flex-end", marginTop: 14 }}>
-            <button className="btn-primary" onClick={() => {
+          <div className="form-stack">
+            <div className="notice warning"><Icon name="warn" /><div>{translateInterface("Copy this key now — it is stored only as a hash and cannot be shown again.")}</div></div>
+            <div className="secret"><span>{newKey}</span><button className="btn-sm" onClick={() => {
               if (!navigator.clipboard) { setCopyNotice(translateInterface("Copy is unavailable in this browser. Select the key to copy it.")); return; }
               void navigator.clipboard.writeText(newKey).then(() => setCopyNotice(translateInterface("Key copied.")))
                 .catch(() => setCopyNotice(translateInterface("Copy failed. Select the key to copy it.")));
-            }}>
-              {translateInterface("Copy")}
-            </button>
-            <button onClick={() => setNewKey(null)}>{translateInterface("Done")}</button>
+            }}><Icon name="copy" size={16} />{translateInterface("Copy")}</button></div>
+            <p role="status" className="help">{copyNotice}</p>
           </div>
-          <p role="status" className="muted">{copyNotice}</p>
+          <div className="dialog-actions"><button className="btn-primary" onClick={() => setNewKey(null)}>{translateInterface("Done")}</button></div>
         </Modal>
       )}
-      {revoking && <Modal title={translateInterface("Revoke {name}?", {name: revoking.name})} onClose={() => { if (!busy) setRevoking(null); }}>
+      {revoking && <ConfirmDialog title={translateInterface("Revoke {name}?", {name: revoking.name})} confirmLabel={translateInterface("Revoke key")} busy={busy} busyLabel={translateInterface("Revoking…")} onCancel={() => setRevoking(null)} onConfirm={() => void revoke(revoking.id)}>
         <p>{translateInterface("This key for {instance} will stop accepting requests immediately. Existing request history is kept.", {instance: instanceName})}</p>
-        <div className="row dialog-actions">
-          <button disabled={busy} onClick={() => setRevoking(null)}>{translateInterface("Cancel")}</button>
-          <button className="btn-danger" disabled={busy} onClick={() => void revoke(revoking.id)}>{busy ? translateInterface("Revoking…") : translateInterface("Revoke key")}</button>
-        </div>
-      </Modal>}
-    </section>
+      </ConfirmDialog>}
+    </Section>
   );
 }
 
@@ -198,18 +167,20 @@ function CreateKeyModal({
 
   return (
     <Modal title={translateInterface("New API key")} onClose={() => { if (!busy) onClose(); }}>
-      <form className="stack" onSubmit={submit}>
+      <form className="form-stack" onSubmit={submit}>
+        <p className="help">{translateInterface("Instance: {name}", {name: instanceName})}</p>
         <div className="field">
           <label htmlFor="new-key-name">{translateInterface("Name")}</label>
           <input id="new-key-name" value={name} onChange={(e) => setName(e.target.value)} placeholder={translateInterface("e.g. laptop")} required autoFocus />
+          <span className="help">{translateInterface("Where the key is used, so you know which one to revoke later.")}</span>
         </div>
-        <p className="muted">{translateInterface("Instance: {name}", {name: instanceName})}</p>
         <div className="field">
-          <label htmlFor="new-key-models">{translateInterface("Allowed models (comma-separated globs, default *)")}</label>
+          <label htmlFor="new-key-models">{translateInterface("Allowed models")}</label>
           <input id="new-key-models" value={allowed} onChange={(e) => setAllowed(e.target.value)} placeholder="*" />
+          <span className="help">{translateInterface("Model names or patterns, separated by commas. * allows every model in the instance.")}</span>
         </div>
-        {error && <div className="error" role="alert">{error}</div>}
-        <div className="row" style={{ justifyContent: "flex-end" }}>
+        {error && <div className="notice danger" role="alert"><Icon name="fail" /><div>{error}</div></div>}
+        <div className="dialog-actions">
           <button type="button" disabled={busy} onClick={onClose}>
             {translateInterface("Cancel")}
           </button>

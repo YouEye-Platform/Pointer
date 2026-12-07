@@ -42,8 +42,8 @@ const authTypeSchema = z.enum([
   "oauth-pkce",
   "none",
 ]);
-const stringRecordSchema = z.record(z.string());
-const unknownRecordSchema = z.record(z.unknown());
+const stringRecordSchema = z.record(z.string(), z.string());
+const unknownRecordSchema = z.record(z.string(), z.unknown());
 const balanceParserSchema = z
   .object({
     path: z.string(),

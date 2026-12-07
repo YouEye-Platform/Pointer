@@ -20,6 +20,7 @@ import {
   listCatalogGenerations,
   reconcileCatalog,
 } from "../services/catalog-reconciliation";
+import { validationErrorBody } from "../services/validation-errors";
 
 const app = new Hono<{ Variables: { user: AuthUser } }>();
 app.use("*", authMiddleware);
@@ -60,7 +61,7 @@ const settingsSchema = z.object({ settings: z.object({
 }).refine((value) => Object.keys(value).length > 0, "At least one setting is required") });
 app.put("/settings", async (c) => {
   const body = settingsSchema.safeParse(await c.req.json());
-  if (!body.success) return c.json({ error: body.error.flatten() }, 400);
+  if (!body.success) return c.json(validationErrorBody(body.error), 400);
   const updatedAt = new Date();
   await db.transaction(async (tx) => {
     for (const [key, value] of Object.entries(body.data.settings)) {

@@ -15,10 +15,8 @@ Distribution, appliance integration, and trust decisions are external platform
 responsibilities.
 
 The repository's managed build manifest remains `youeye.build.v1` with its
-current `build_kind`, validation/profile values, trust boundaries, output role,
-and supported executor identity. Do not substitute a new executor identity in
-source. The only requested external platform action is registration of the
-existing executor as a public-neutral executor identity.
+current `build_kind`, validation/profile values, trust boundaries and output
+role.
 
 ## Metadata and compatibility
 

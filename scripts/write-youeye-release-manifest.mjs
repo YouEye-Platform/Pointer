@@ -22,6 +22,6 @@ writeFileSync(resolve(output, "release-manifest.json"), `${JSON.stringify({
   version,
   sourceTree,
   repository: PUBLIC_CANONICAL_REPOSITORY,
-  runtime: { bun: "1.4.2 (bundled)", postgresql: "17", schemaVersion: LATEST_POINTER_SCHEMA_VERSION, engine: { package: "@bitkyc08/opencodex", version: "2.79.0" } },
+  runtime: { bun: "1.4.2 (bundled)", postgresql: "17", schemaVersion: LATEST_POINTER_SCHEMA_VERSION, engine: { package: "@bitkyc08/opencodex", version: "2.100.12" } },
   entrypoints: { service: "server.js", migration: "migrate.js", managedIdentityTransition: "transition-managed-identity.js", providerStateImport: "import-provider-state.js", ui: "ui/manifest.json" },
 }, null, 2)}\n`);

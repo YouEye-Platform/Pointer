@@ -4,6 +4,8 @@ import { usePointerTranslations } from "@/lib/i18n";
 
 import { useEffect, useState } from "react";
 import { RecordedComparison } from "@/components/RecordedComparison";
+import Link from "next/link";
+import { EmptyState, Icon, PageHeader, Section, StateWord, Switch } from "@/components/ui";
 import { FormSkeleton, TableSkeleton } from "@/components/LoadingSkeleton";
 import { RecentActivity } from "@/components/RecentActivity";
 import { TestTargetPicker } from "@/components/TestTargetPicker";
@@ -16,6 +18,7 @@ import {
   type TestModelSelection,
   type TestModelTargetsResponse,
 } from "@/lib/test-model";
+import { useProviderLabel } from "@/lib/provider-names";
 
 interface RunResult {
   label: string;
@@ -44,6 +47,7 @@ const EMPTY_RESULT: RunResult = {
 
 export default function TestModelPage() {
   const translateInterface = usePointerTranslations();
+  const providerLabel = useProviderLabel();
 
   const [targets, setTargets] = useState<TestModelTargetsResponse>({ models: [], providers: [] });
   const [primary, setPrimary] = useState<TestModelSelection>(EMPTY_SELECTION);
@@ -152,7 +156,7 @@ export default function TestModelPage() {
       const item = resolved[index];
       return item ? {
         label: item.model.name,
-        route: `${item.target.providerName}${item.target.providerAccountNickname ? ` · ${item.target.providerAccountNickname}` : ""} / ${item.target.rawModelId}`,
+        route: `${providerLabel(item.target.providerName)}${item.target.providerAccountNickname ? `, ${item.target.providerAccountNickname}` : ""} / ${item.target.rawModelId}`,
         output: "",
         reasoning: "",
         status: "Connecting" as const,
@@ -176,51 +180,56 @@ export default function TestModelPage() {
   const canRun = !loading && !running && Boolean(resolveTestSelection(targets.models, primary))
     && (!compare || Boolean(resolveTestSelection(targets.models, secondary)));
 
-  return <div>
-    <div className="page-head">
-      <p className="eyebrow">{translateInterface("Direct configured-provider verification")}</p>
-      <h1>{translateInterface("Test model")}</h1>
-      <p className="muted">{translateInterface("Basic inference test: verifies one prompt on the selected account and model. Success does not establish worker compatibility with tools, history, reasoning replay or streaming tool calls. Worker conformance requires a separate protocol test.")}</p>
-      <p className="muted">{translateInterface("Search every model you can test, choose its exact provider route, or send the same prompt to two targets side by side.")}</p>
-    </div>
+  const tone = (status: RunResult["status"]) => status === "Complete" ? "success" as const : status === "Failed" ? "danger" as const : status === "Truncated" ? "warning" as const : status === "Ready" ? undefined : "info" as const;
+  return <div className="page">
+    <PageHeader title={translateInterface("Test model")} description={translateInterface("Search every model you can test, choose its exact provider route, or send the same prompt to two targets side by side.")} />
 
-    {error && <div className="notice danger" role="alert">{error}</div>}
+    {error && <div className="notice danger" role="alert"><Icon name="fail" /><div>{error}</div></div>}
     {loading ? <FormSkeleton label={translateInterface("Loading test targets")} fields={4} />
-      : targets.models.length === 0 ? <section className="card empty-state"><h2>{translateInterface("No testable models")}</h2><p className="muted">{translateInterface("Add a credential to an active provider and sync its models first.")}</p></section>
-      : <section className="card test-workbench">
-        <div className="spread test-mode-row">
-          <div><h2>{translateInterface("Targets")}</h2><p className="muted">{translateInterface("The provider filter is optional. Provider choices always come from Pointer.")}</p></div>
-          <label className="compare-toggle"><input type="checkbox" checked={compare} disabled={running} onChange={(event) => toggleCompare(event.target.checked)} /> {translateInterface("Compare two targets")}</label>
+      : targets.models.length === 0 ? <EmptyState icon="flask" title={translateInterface("No testable models")} actions={<Link className="btn btn-primary" href="/providers">{translateInterface("Open providers")}</Link>}><p>{translateInterface("Add a credential to an active provider and sync its models first.")}</p></EmptyState>
+      : <section className="section test-workbench" aria-labelledby="test-targets-title">
+        <div className="section-head">
+          <div><h2 id="test-targets-title">{translateInterface("Targets")}</h2><p className="section-lede">{translateInterface("The provider filter is optional. Provider choices always come from Pointer.")}</p></div>
+          <div className="section-actions"><Switch checked={compare} disabled={running} onChange={toggleCompare} label={translateInterface("Compare two targets")} /></div>
         </div>
         <div className={`test-target-grid ${compare ? "compare" : ""}`}>
           <TestTargetPicker label={compare ? translateInterface("Target A") : translateInterface("Target")} targets={targets} value={primary} onChange={setPrimary} disabled={running} />
           {compare && <TestTargetPicker label={translateInterface("Target B")} targets={targets} value={secondary} onChange={setSecondary} disabled={running} />}
         </div>
-        <div className="field test-prompt-field"><label htmlFor="test-prompt">{translateInterface(compare ? "Prompt sent to both targets" : "Prompt sent to the target")}</label><textarea id="test-prompt" rows={6} value={prompt} disabled={running} onChange={(event) => setPrompt(event.target.value)} /></div>
-        <div className="test-run-row"><div className="field"><label htmlFor="test-tokens">{translateInterface("Max output tokens")}</label><input id="test-tokens" type="number" min={1} max={4096} value={maxTokens} disabled={running} onChange={(event) => setMaxTokens(Number(event.target.value))} /></div><button className="btn-primary" disabled={!canRun} onClick={run}>{running ? translateInterface("Running...") : compare ? translateInterface("Run comparison") : translateInterface("Run test")}</button></div>
+        <div className="field"><label htmlFor="test-prompt">{translateInterface(compare ? "Prompt sent to both targets" : "Prompt sent to the target")}</label><textarea id="test-prompt" rows={5} value={prompt} disabled={running} onChange={(event) => setPrompt(event.target.value)} /></div>
+        <div className="test-run-row">
+          <div className="field"><label htmlFor="test-tokens">{translateInterface("Max output tokens")}</label><input id="test-tokens" type="number" min={1} max={4096} value={maxTokens} disabled={running} onChange={(event) => setMaxTokens(Number(event.target.value))} /></div>
+          <button className="btn-primary" disabled={!canRun} onClick={run}><Icon name={running ? "pending" : "flask"} size={16} />{running ? translateInterface("Running...") : compare ? translateInterface("Run comparison") : translateInterface("Run test")}</button>
+        </div>
+        <details className="disclosure"><summary>{translateInterface("What a passing test shows")}<Icon name="chevron" size={16} /></summary><p className="disclosure-body help">{translateInterface("Basic inference test: verifies one prompt on the selected account and model. Success does not establish worker compatibility with tools, history, reasoning replay or streaming tool calls. Worker conformance requires a separate protocol test.")}</p></details>
       </section>}
 
     {!loading && targets.models.length > 0 && <div className={`test-results-grid ${compare ? "compare" : ""}`}>
-      {visibleResults.map((result, index) => <section className="card test-result-card" key={index} aria-live="polite">
-        <div className="spread"><div><h2>{result.label || (compare ? translateInterface(index === 0 ? "Target A" : "Target B") : translateInterface("Output"))}</h2>{result.route && <p className="muted mono test-result-route">{result.route}</p>}</div><span className={`badge ${result.status === "Complete" ? "enabled" : ""}`}>{translateInterface(result.status)}</span></div>
-        {result.error && <div className="notice danger test-result-notice" role="alert">{result.error}</div>}
-        {result.notice && <div className="notice warning test-result-notice" role="status">{result.notice}</div>}
-        {result.reasoning && <details className="test-reasoning">
-          <summary>{translateInterface("Reasoning received ({count} characters)", {count: result.reasoning.length.toLocaleString(translateInterface.locale)})}</summary>
-          <pre data-testid="test-reasoning-output">{result.reasoning}</pre>
+      {visibleResults.map((result, index) => <section className="panel test-result" key={index} aria-live="polite">
+        <div className="test-result-head">
+          <div className="cell-main"><strong>{result.label || (compare ? translateInterface(index === 0 ? "Target A" : "Target B") : translateInterface("Output"))}</strong>{result.route && <code className="test-result-route" title={result.route}>{result.route}</code>}</div>
+          <StateWord tone={tone(result.status)}>{translateInterface(result.status)}</StateWord>
+        </div>
+        {result.error && <div className="notice danger" role="alert"><Icon name="fail" /><div>{result.error}</div></div>}
+        {result.notice && <div className="notice warning" role="status"><Icon name="warn" /><div>{translateInterface(result.notice)}</div></div>}
+        {result.reasoning && <details className="disclosure test-reasoning">
+          <summary>{translateInterface("Reasoning received ({count} characters)", {count: result.reasoning.length})}<Icon name="chevron" size={16} /></summary>
+          <pre className="disclosure-body" data-testid="test-reasoning-output">{result.reasoning}</pre>
         </details>}
         <h3 className="test-output-heading">{translateInterface("Final answer")}</h3>
-        <pre className="test-output">{result.output || (
+        <pre className={`test-output ${result.output ? "" : "is-empty"}`}>{result.output || (
           result.status === "Failed" || result.reasoning
             ? translateInterface("No final answer was returned.")
             : translateInterface("Output will stream here.")
         )}</pre>
-        <div className="test-metrics"><div><small>{translateInterface("Latency")}</small><strong>{result.latency == null ? translateInterface("Unknown") : translateInterface("{value} ms", {value: result.latency.toLocaleString(translateInterface.locale)})}</strong></div><div><small>{translateInterface("TTFB")}</small><strong>{result.ttfb == null ? translateInterface("Unknown") : translateInterface("{value} ms", {value: result.ttfb.toLocaleString(translateInterface.locale)})}</strong></div></div>
+        {result.status !== "Ready" && <dl className="facts test-metrics"><div><dt>{translateInterface("Latency")}</dt><dd>{result.latency == null ? translateInterface("Unknown") : translateInterface("{value} ms", {value: result.latency.toLocaleString(translateInterface.locale)})}</dd></div><div><dt>{translateInterface("TTFB")}</dt><dd>{result.ttfb == null ? translateInterface("Unknown") : translateInterface("{value} ms", {value: result.ttfb.toLocaleString(translateInterface.locale)})}</dd></div></dl>}
       </section>)}
     </div>}
 
-    <h2 style={{ marginTop: 24 }}>{translateInterface("Recent model tests")}</h2>
-    {historyLoading ? <TableSkeleton label={translateInterface("Loading recent model tests")} columns={[translateInterface("Time"), translateInterface("Model"), translateInterface("Provider"), translateInterface("Source"), translateInterface("Tokens"), translateInterface("Cost"), translateInterface("Latency / TTFB"), translateInterface("Throughput"), translateInterface("Outcome")]} /> : <RecentActivity rows={history} />}
-    <section style={{ marginTop: 32 }}><RecordedComparison /></section>
+    <Section title={translateInterface("Recent model tests")} description={translateInterface("Tests from this page in the last 30 days. They count in the overview as Test requests.")}>
+      {historyLoading ? <TableSkeleton label={translateInterface("Loading recent model tests")} columns={[translateInterface("Time"), translateInterface("Model"), translateInterface("Provider"), translateInterface("Source"), translateInterface("Tokens"), translateInterface("Cost"), translateInterface("Latency / TTFB"), translateInterface("Throughput"), translateInterface("Outcome")]} />
+        : history.length === 0 ? <p className="help">{translateInterface("No tests yet. Run one above.")}</p> : <RecentActivity rows={history} />}
+    </Section>
+    <RecordedComparison />
   </div>;
 }

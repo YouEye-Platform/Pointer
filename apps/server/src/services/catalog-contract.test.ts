@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { MODEL_KINDS } from "./model-kind";
 
 const publicContractPath = new URL(
   "../../../../packages/contracts/specs/catalog.v1.schema.json",
@@ -36,6 +37,8 @@ describe("public catalog contract", () => {
       { $ref: "#/$defs/apiItemFields" },
     ]);
     const itemFields = contract.$defs.apiItemFields as any;
+    expect(itemFields.required).toContain("kind");
+    expect(itemFields.properties.kind.enum).toEqual([...MODEL_KINDS]);
     expect(itemFields.properties.providers.items.required).toContain("providerModelKey");
     expect(itemFields.properties.providers.items.required).toContain("available");
     expect(itemFields.properties.providers.items.additionalProperties).toBe(false);

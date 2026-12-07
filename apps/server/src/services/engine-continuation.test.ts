@@ -25,3 +25,16 @@ test("headers retain protocol features without forwarding credentials or arbitra
   expect(scope.requestHeaders(invalid, "one").get("session_id"))
     .not.toBe(scope.requestHeaders(invalid, "two").get("session_id"));
 });
+
+test("video handles open only for the instance they were given to", () => {
+  const scope = new ContinuationScope("fixture-secret", "owner", "instance-a");
+  const handle = scope.encodeVideo("video_ocx_engine-handle");
+  expect(handle).toMatch(/^video_ptr_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/);
+  expect(scope.decodeVideo(handle)).toBe("video_ocx_engine-handle");
+  expect(() => new ContinuationScope("fixture-secret", "owner", "instance-b").decodeVideo(handle)).toThrow("Invalid video handle");
+  expect(() => scope.decodeVideo("video_ocx_engine-handle")).toThrow("Invalid video handle");
+  // A response continuation handle is not a video handle, and the other way round.
+  const response = scope.encode("resp_engine");
+  expect(() => scope.decodeVideo(response.replace("resp_ptr_", "video_ptr_"))).toThrow("Invalid video handle");
+  expect(() => scope.decode(handle.replace("video_ptr_", "resp_ptr_"))).toThrow("Invalid continuation handle");
+});

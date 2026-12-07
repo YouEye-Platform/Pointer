@@ -12,6 +12,7 @@ import { buildTestModelTargets } from "../services/test-model-targets";
 import { compareRecommended } from "../services/catalog-ranking";
 import { loadCatalog } from "./catalog";
 import inferenceRoutes from "./inference";
+import { validationErrorBody } from "../services/validation-errors";
 
 const app = new Hono<{ Variables: { user: AuthUser } }>();
 app.use("*", authMiddleware);
@@ -72,7 +73,7 @@ app.get("/targets", async (c) => {
 
 app.post("/", async (c) => {
   const parsed = requestSchema.safeParse(await c.req.json());
-  if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+  if (!parsed.success) return c.json(validationErrorBody(parsed.error), 400);
   const user = c.get("user");
   const { providerId, providerAccountId, modelId, prompt, stream, maxTokens } = parsed.data;
 

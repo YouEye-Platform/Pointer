@@ -9,5 +9,5 @@ export default function KeysPage() {
   const router = useRouter();
   const translateInterface = usePointerTranslations();
   useEffect(() => { router.replace("/instances"); }, [router]);
-  return <p role="status">{translateInterface("API keys now belong to each instance.")} <Link href="/instances">{translateInterface("Open Instances/API")}</Link></p>;
+  return <div className="page"><p role="status" className="help">{translateInterface("API keys now belong to each instance.")} <Link href="/instances">{translateInterface("Open Instances/API")}</Link></p></div>;
 }

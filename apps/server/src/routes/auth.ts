@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm";
 import { signJwt, hashPassword, verifyPassword, authMiddleware, type AuthUser } from "../middleware/auth";
 import { config } from "../config";
 import { platformError } from "../services/platform-errors";
+import { validationErrorBody } from "../services/validation-errors";
 
 const app = new Hono<{ Variables: { user: AuthUser } }>();
 
@@ -30,7 +31,7 @@ app.post("/register", async (c) => {
     );
   }
   const body = registerSchema.safeParse(await c.req.json());
-  if (!body.success) return c.json({ error: body.error.flatten() }, 400);
+  if (!body.success) return c.json(validationErrorBody(body.error), 400);
 
   const { email, name, password } = body.data;
 
@@ -75,7 +76,7 @@ app.post("/login", async (c) => {
     );
   }
   const body = loginSchema.safeParse(await c.req.json());
-  if (!body.success) return c.json({ error: body.error.flatten() }, 400);
+  if (!body.success) return c.json(validationErrorBody(body.error), 400);
 
   const { email, password } = body.data;
 

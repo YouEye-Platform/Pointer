@@ -14,25 +14,25 @@ const DEFAULT_URL = "https://artificialanalysis.ai/api/v2/language/models/free";
 const DOCUMENTED_PAGE_SIZE = 200;
 const MAX_PAGES = 20;
 
-const rowSchema = z.object({
+const rowSchema = z.looseObject({
   id: z.union([z.string(), z.number()]).optional(),
   slug: z.string().optional(),
   name: z.string().optional(),
-  model_creator: z.object({
+  model_creator: z.looseObject({
     id: z.union([z.string(), z.number()]).optional(),
     name: z.string().optional(),
     slug: z.string().optional(),
-  }).passthrough().optional(),
-  model_family: z.object({
+  }).optional(),
+  model_family: z.looseObject({
     id: z.union([z.string(), z.number()]).optional(),
     slug: z.string().optional(),
-  }).passthrough().optional(),
+  }).optional(),
   release_date: z.string().nullable().optional(),
-  evaluations: z.record(z.unknown()).optional(),
+  evaluations: z.record(z.string(), z.unknown()).optional(),
   artificial_analysis_intelligence_index_cost: z.unknown().optional(),
   pricing: z.unknown().optional(),
   performance: z.unknown().optional(),
-}).passthrough();
+});
 
 const finiteNumber = (value: unknown): number | null => {
   const parsed = Number(value);

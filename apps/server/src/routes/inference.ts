@@ -5,6 +5,7 @@ import { EngineCapacityError } from "@pointer/engine";
 import { apiKeyMiddleware, type ApiKeyContext } from "../middleware/api-key";
 import { db, schema } from "../db";
 import { resolveModel } from "../services/model-resolution";
+import { chatRouteRefusal } from "../services/model-kind";
 import { enginePool, initialEngineConfig } from "../services/engine";
 import { ContinuationScope } from "../services/engine-continuation";
 import { projectEngineResponse } from "../services/engine-response";
@@ -18,8 +19,39 @@ export type InferenceEnv = {
   Bindings: PointerRuntimeBindings;
 };
 const app = new Hono<InferenceEnv>();
-app.use("*", apiKeyMiddleware);
-app.use("*", bodyLimit({ maxSize: 32 * 1024 * 1024 }));
+// The key check is attached to each route, not to "*": every sub-app mounted at /v1 would otherwise run it for
+// every /v1 path, once per sub-app, and count the request that many times.
+// Per route, not "*": the media routes share the /v1 prefix and set their own limits.
+const chatBodyLimit = bodyLimit({ maxSize: 32 * 1024 * 1024 });
+
+export type AuthorizedTarget = { account: typeof schema.providerAccounts.$inferSelect; model: string; weight: number };
+
+/**
+ * The connected accounts that may serve a resolved route for this key: active,
+ * the key owner's, and still offering the model. A group routing rule skips an
+ * unavailable target; a single route reports its connection as unavailable.
+ */
+export async function authorizedTargets(route: NonNullable<Awaited<ReturnType<typeof resolveModel>>>, apiKey: ApiKeyContext["apiKey"]): Promise<AuthorizedTarget[] | "connection_unavailable"> {
+  const authorized: AuthorizedTarget[] = [];
+  for (const target of route.combo?.targets ?? [{ route, weight: 1 }]) {
+    const [account] = await db.select().from(schema.providerAccounts).where(and(
+      eq(schema.providerAccounts.id, target.route.providerAccountId!), eq(schema.providerAccounts.userId, apiKey.userId),
+      eq(schema.providerAccounts.providerId, target.route.providerId), eq(schema.providerAccounts.status, "active"),
+    )).limit(1);
+    if (!account?.engineProvider) {
+      if (route.combo) continue;
+      return "connection_unavailable";
+    }
+    const [available] = await db.select({ id: schema.providerAccountModels.id })
+      .from(schema.providerAccountModels)
+      .innerJoin(schema.providerModels, eq(schema.providerModels.id, schema.providerAccountModels.providerModelId))
+      .where(and(eq(schema.providerAccountModels.providerAccountId, account.id),
+        eq(schema.providerModels.providerId, target.route.providerId),
+        eq(schema.providerModels.providerModelId, target.route.providerModelId))).limit(1);
+    if (available) authorized.push({ account, model: target.route.providerModelId, weight: target.weight });
+  }
+  return authorized;
+}
 
 export async function forwardInference(c: Context<InferenceEnv>, path: string, adaptedBody?: Record<string, unknown>) {
     const apiKey = c.get("apiKey");
@@ -37,24 +69,12 @@ export async function forwardInference(c: Context<InferenceEnv>, path: string, a
     const route = await resolveModel(body.model as string, apiKey);
     if (!route?.providerAccountId || !route.engineSelector)
       return fail(404, "model_not_found", "This instance has no connected route for that model");
-    const authorized: Array<{ account: typeof schema.providerAccounts.$inferSelect; model: string; weight: number }> = [];
-    for (const target of route.combo?.targets ?? [{ route, weight: 1 }]) {
-      const [account] = await db.select().from(schema.providerAccounts).where(and(
-        eq(schema.providerAccounts.id, target.route.providerAccountId!), eq(schema.providerAccounts.userId, apiKey.userId),
-        eq(schema.providerAccounts.providerId, target.route.providerId), eq(schema.providerAccounts.status, "active"),
-      )).limit(1);
-      if (!account?.engineProvider) {
-        if (route.combo) continue;
-        return fail(403, "connection_unavailable", "The selected connection is unavailable");
-      }
-      const [available] = await db.select({ id: schema.providerAccountModels.id })
-        .from(schema.providerAccountModels)
-        .innerJoin(schema.providerModels, eq(schema.providerModels.id, schema.providerAccountModels.providerModelId))
-        .where(and(eq(schema.providerAccountModels.providerAccountId, account.id),
-          eq(schema.providerModels.providerId, target.route.providerId),
-          eq(schema.providerModels.providerModelId, target.route.providerModelId))).limit(1);
-      if (available) authorized.push({ account, model: target.route.providerModelId, weight: target.weight });
-    }
+    // Chat, messages and Gemini routes serve chat models only; a media model is
+    // named with the route that serves it.
+    const refusal = chatRouteRefusal(body.model as string, route.kind);
+    if (refusal) return fail(400, "model_kind_mismatch", refusal);
+    const authorized = await authorizedTargets(route, apiKey);
+    if (authorized === "connection_unavailable") return fail(403, "connection_unavailable", "The selected connection is unavailable");
     if (!authorized.length) return fail(404, "model_unavailable", "No authorized connected route can serve this model");
     const account = authorized[0]!.account;
     // Unavailable targets may be skipped, but no account/model outside the live
@@ -145,6 +165,6 @@ export async function forwardInference(c: Context<InferenceEnv>, path: string, a
 }
 
 for (const path of ["/responses", "/responses/compact", "/chat/completions", "/messages", "/messages/count_tokens"])
-  app.post(path, c => forwardInference(c, path));
+  app.post(path, apiKeyMiddleware, chatBodyLimit, c => forwardInference(c, path));
 
 export default app;

@@ -36,6 +36,11 @@ models:
     outputPriceField: completion
     contextField: context_length
 
+# App attribution (OpenRouter's rules): one fixed public product address and the name people know, the same on
+# every box, never a box's own address. OpenRouter reads either title header. No visibility header: YouEye is
+# listed publicly.
 headers:
-  HTTP-Referer: https://pointer.byka.wtf
-  X-Title: Pointer
+  HTTP-Referer: https://youeye.me
+  X-OpenRouter-Title: YouEye
+  X-Title: YouEye
+  X-OpenRouter-Categories: personal-agent,general-chat

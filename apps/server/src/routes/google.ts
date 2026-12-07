@@ -8,10 +8,11 @@ import { forwardInference, type InferenceEnv } from "./inference";
 const app = new Hono<InferenceEnv>();
 app.use("*", apiKeyMiddleware);
 app.use("*", bodyLimit({ maxSize: 32 * 1024 * 1024 }));
-const modelView = (entry: Pick<Awaited<ReturnType<typeof listModelsForApiKey>>[number], "displayName" | "contextWindow" | "maxOutput">) => ({
+// Image, speech and video models are listed with no Gemini methods: they are served by the media routes.
+const modelView = (entry: Pick<Awaited<ReturnType<typeof listModelsForApiKey>>[number], "displayName" | "contextWindow" | "maxOutput" | "kind">) => ({
   name: `models/${entry.displayName}`, displayName: entry.displayName,
   inputTokenLimit: entry.contextWindow, outputTokenLimit: entry.maxOutput,
-  supportedGenerationMethods: ["generateContent", "streamGenerateContent", "countTokens"],
+  supportedGenerationMethods: entry.kind === "chat" ? ["generateContent", "streamGenerateContent", "countTokens"] : [],
 });
 app.get("/models", async c => c.json({ models: (await listModelsForApiKey(c.get("apiKey"))).map(modelView) }));
 app.get("/models/*", async c => {

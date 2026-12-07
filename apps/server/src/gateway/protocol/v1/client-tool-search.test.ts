@@ -19,7 +19,7 @@ const search = {
 // Client execution requires the caller's argument schema, unlike hosted search.
 const clientSearchWire = z.object({
   type: z.literal("tool_search"), execution: z.literal("client"),
-  description: z.string().optional(), parameters: z.record(z.unknown()),
+  description: z.string().optional(), parameters: z.record(z.string(), z.unknown()),
 }).strict();
 
 for (const deferred of [false, true]) test(`client-search native declaration preserves its contract (${deferred ? "deferred" : "top"})`, () => {

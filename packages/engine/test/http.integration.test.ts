@@ -85,13 +85,53 @@ async function engine(owner: string) {
 }
 
 describe("pinned OpenCodex HTTP engine", () => {
+  // The engine seals video handles to its loopback admission and a key in its own
+  // home, so an idle engine retired between creating a job and reading it is no loss.
+  test("a video job made before an engine restart can still be read after it, and only media paths are added", async () => {
+    const seen: string[] = [];
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+      const path = new URL(req.url).pathname;
+      seen.push(`${req.method} ${path}`);
+      if (path.endsWith("/models")) return Response.json({ object: "list", data: [{ id: "studio-video-1", object: "model" }] });
+      if (req.method === "POST" && path.endsWith("/videos")) {
+        expect(((await req.json()) as { model?: string }).model).toBe("studio-video-1");
+        return Response.json({ id: "vid_fixture", object: "video", status: "queued", progress: 0, created_at: 1 });
+      }
+      if (path.endsWith("/videos/vid_fixture")) return Response.json({ id: "vid_fixture", object: "video", status: "completed", progress: 100, created_at: 1 });
+      return Response.json({ error: { message: "unexpected" } }, { status: 404 });
+    } });
+    servers.push(server);
+    const root = await mkdtemp(join(tmpdir(), "pointer-engine-test-")); roots.push(root);
+    const initialConfig = { defaultProvider: "studio", providers: { studio: { adapter: "openai-chat",
+      baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "fixture-video", allowPrivateNetwork: true, videoApi: "openai" } } };
+    const first = await EngineProcess.start(root, initialConfig); engines.push(first);
+    const created = await first.inference("/v1/videos", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "studio/studio-video-1", prompt: "a lighthouse at dusk" }) });
+    expect(created.status).toBe(200);
+    const job = await created.json() as { id: string; status: string };
+    expect(job.id).toMatch(/^video_ocx_[A-Za-z0-9_-]+$/);
+    await first.stop();
+    const restarted = await EngineProcess.start(root, initialConfig); engines.push(restarted);
+    const read = await restarted.inference(`/v1/videos/${job.id}`, { method: "GET" });
+    expect(read.status).toBe(200);
+    expect(await read.json()).toMatchObject({ id: job.id, status: "completed", progress: 100 });
+    expect(seen).toContain("GET /v1/videos/vid_fixture");
+    // A video job is read only through its own handle; no other GET and no other subpath reaches the engine.
+    await expect(restarted.inference("/v1/videos/vid_fixture", { method: "GET" })).rejects.toThrow("Unsupported engine inference route");
+    await expect(restarted.inference(`/v1/videos/${job.id}/../../api/config`, { method: "GET" })).rejects.toThrow("Unsupported engine inference route");
+    await expect(restarted.inference("/v1/chat/completions", { method: "GET" })).rejects.toThrow("Unsupported engine inference route");
+    await expect(restarted.inference("/v1/videos", { method: "DELETE" })).rejects.toThrow("Unsupported engine inference route");
+    // No method means GET, as fetch sends it: a job list is not a route.
+    await expect(restarted.inference("/v1/videos")).rejects.toThrow("Unsupported engine inference route");
+  }, 30000);
   test('supported request IDs and log attempts correlate to the actual owner process generation',async()=>{
     const service=await engine('diagnostic-correlation');
     const before=service.process.observation();
-    // 2.79.0 exposes this correlation header on Responses, the Codex route.
-    // Chat is deliberately not guessed from nearby management log rows.
+    // Since 2.100 the engine names every inference request, Chat included; each
+    // ID still matches exactly one request's log attempts, never a nearby row.
     const chat=await service.request('/v1/chat/completions',{model:'fixture/fixture-model',messages:[{role:'user',content:'hello'}]});
-    expect(chat.headers.get('x-opencodex-request-id')).toBeNull();await chat.text();
+    const chatId=chat.headers.get('x-opencodex-request-id')!;
+    expect(chatId).toMatch(/^ocx-[a-f0-9]{32}$/);await chat.text();
     const response=await service.request('/v1/responses',{model:'fixture/fixture-model',input:'hello',stream:true});
     const requestId=response.headers.get('x-opencodex-request-id')!;
     expect(requestId).toMatch(/^(?:[A-F0-9]{7}|ocx-[a-f0-9]{32})$/);await response.text();
@@ -99,6 +139,8 @@ describe("pinned OpenCodex HTTP engine", () => {
     const attempts=projectEngineAttempts(logs,requestId);
     expect(attempts).not.toBeNull();expect(attempts!.length).toBeGreaterThan(0);
     expect(attempts![0].sendCount).toBeGreaterThan(0);
+    expect(chatId).not.toBe(requestId);
+    expect(projectEngineAttempts(logs,chatId)).not.toBeNull();
     expect(service.process.observation().generation).toBe(before.generation);
     expect(before.exitCode).toBeNull();expect(before.signal).toBeNull();
     await service.process.stop();
@@ -126,6 +168,21 @@ describe("pinned OpenCodex HTTP engine", () => {
     expect(cleared.status).toBe(200); await cleared.arrayBuffer();
     expect(await (await restarted.management(path)).json()).toEqual({ supportsResponsesCustomTools: null });
   }, 60000);
+  test('provider compatibility edits leave every presentation-only editor key out of the round trip', async () => {
+    const root = await mkdtemp(join(tmpdir(), "pointer-engine-test-")); roots.push(root);
+    // A forward row makes the engine add a presentation-only key to /api/config.
+    const initialConfig = { defaultProvider: "fixture", providers: {
+      fixture: { adapter: "openai-chat", baseUrl: upstream("presentation"), apiKey: "fixture-presentation", models: ["fixture-model"], allowPrivateNetwork: true },
+      openai: { adapter: "openai-responses", authMode: "forward", baseUrl: "https://chatgpt.com/backend-api/codex" },
+    } };
+    const process = await EngineProcess.start(root, initialConfig); engines.push(process);
+    const path = '/api/providers/fixture/compatibility';
+    const saved = await process.management(path, { method: 'PUT', body: JSON.stringify({ supportsResponsesCustomTools: true }) });
+    expect(saved.status).toBe(200); await saved.arrayBuffer();
+    expect(await (await process.management(path)).json()).toEqual({ supportsResponsesCustomTools: true });
+    const providers = await (await process.providers()).json() as any[];
+    expect(providers.find(row => row.name === 'openai')).toMatchObject({ authMode: 'forward' });
+  });
   test('provider model controls use upstream validation and survive a restart', async()=>{
     const service=await engine('model-controls');
     const change=async(path:string,body:object)=>{

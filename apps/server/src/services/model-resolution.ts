@@ -5,6 +5,7 @@ import { wireCapabilityOverridesSchema, type WireCapabilityOverrides } from "../
 import { db, schema } from "../db";
 import { eq, and, asc, inArray, isNotNull } from "drizzle-orm";
 import { isModelAllowed, type ApiKeyContext } from "../middleware/api-key";
+import { storedModelKind, type ModelKind } from "./model-kind";
 import {
   isReservedModelAlias,
   POSITIONAL_MODEL_ALIASES,
@@ -20,6 +21,8 @@ export type ModelEntry = {
   providerAccountId: string | null;
   providerModelId: string;
   engineSelector?: string | null;
+  /** What the model makes; only chat models serve the chat protocols and the group aliases. */
+  kind: ModelKind;
   combo?: { id: string; strategy: "failover" | "round-robin"; targets: Array<{ route: ModelEntry; weight: number }> };
   catalogEntityId: string | null;
   nativeFormat: "chat-completions" | "messages" | "responses" | "google-generate-content" | null;
@@ -231,10 +234,14 @@ export function buildModelIndex(
     advertisedByIdentity.set(modelRouteIdentity(input.modelId, input.providerId, input.providerAccountId), entry);
   }
 
+  // The positional aliases (default, utility, …) are chat roles: image, speech
+  // and video entries keep their names but never take a role slot.
+  const roleEntries = roleCandidates.map(candidate =>
+    advertisedByIdentity.get(modelRouteIdentity(candidate.modelId, candidate.providerId, candidate.providerAccountId)))
+    // An unadvertised slot stays empty as before; only media entries give up their slot.
+    .filter(entry => entry === undefined || entry.kind === "chat");
   for (const [slot, aliases] of POSITIONAL_MODEL_ALIASES.entries()) {
-    const candidate = roleCandidates[slot];
-    if (!candidate) continue;
-    const entry = advertisedByIdentity.get(modelRouteIdentity(candidate.modelId, candidate.providerId, candidate.providerAccountId));
+    const entry = roleEntries[slot];
     if (!entry) continue;
     for (const alias of aliases) routesByName.set(alias, entry);
   }
@@ -417,6 +424,7 @@ export async function buildInstanceModelIndex(instanceId: string): Promise<Insta
       providerModelId: pm?.providerModelId || modelId,
       engineSelector: typeof (raw as { engineSelector?: unknown } | null)?.engineSelector === "string"
         ? (raw as { engineSelector: string }).engineSelector : null,
+      kind: storedModelKind(raw),
       catalogEntityId: pm?.catalogEntityId ?? null,
       nativeFormat: normalizeNativeFormat(pm?.nativeFormat),
       nativeEndpoint: pm?.nativeEndpoint ?? null,
@@ -497,7 +505,8 @@ export async function buildInstanceModelIndex(instanceId: string): Promise<Insta
         return route?.engineSelector ? { route, weight: target.weight } : null;
       }).filter((target): target is { route: ModelEntry; weight: number } => target !== null);
       if (!targets.length) continue;
-      const valid = targets;
+      // One routing rule serves one kind of model: the first target's.
+      const valid = targets.filter(target => target.route.kind === targets[0]!.route.kind);
       const name = normalizeModelLookupKey(combo.name);
       if (index.routesByName.has(name) || isReservedModelAlias(combo.name)) continue;
       const id = groupComboId(inst.userId, inst.modelGroupId, combo.name);
@@ -539,6 +548,7 @@ export async function resolveModel(
   | "providerAccountId"
   | "providerModelId"
   | "engineSelector"
+  | "kind"
   | "combo"
   | "catalogEntityId"
   | "nativeFormat"
@@ -560,6 +570,7 @@ export async function resolveModel(
       providerAccountId: entry.providerAccountId,
       providerModelId: entry.providerModelId,
       engineSelector: entry.engineSelector,
+      kind: entry.kind,
       combo: entry.combo,
       catalogEntityId: entry.catalogEntityId,
       nativeFormat: entry.nativeFormat,

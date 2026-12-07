@@ -11,7 +11,7 @@
     "test": "pnpm test:unit",
     "test:engine": "pnpm --filter @pointer/engine test",
     "typecheck:engine": "pnpm --filter @pointer/engine typecheck",
-    "test:unit": "pnpm test:engine && pnpm --filter @pointer/server test && pnpm --filter @pointer/cli test && bun test scripts/*.test.mjs",
+    "test:unit": "pnpm test:engine && pnpm --filter @pointer/server test && pnpm --filter @pointer/cli test && bun test scripts/*.test.mjs && bun test apps/web/src/lib",
     "test:postgres": "bash scripts/run-postgres-tests.sh",
     "test:e2e": "pnpm --filter @pointer/web test:e2e",
     "contracts:generate": "pnpm --filter @pointer/contracts generate",
@@ -28,11 +28,24 @@
     "typescript": "5.9.3"
   },
   "pnpm": {
-    "onlyBuiltDependencies": [
+    "ignoredOptionalDependencies": [
       "sharp"
     ],
     "overrides": {
-      "typescript": "5.9.3"
+      "typescript": "5.9.3",
+      "body-parser": "^2.4.0",
+      "qs": "^6.16.1",
+      "ip-address": "^10.7.4",
+      "fast-uri": "^3.1.9",
+      "@hono/node-server": "^2.1.6",
+      "cross-spawn": "^7.1.0",
+      "zod": "^4.6.7",
+      "postcss": "^8.5.23",
+      "nanoid@^3": "^3.3.18",
+      "source-map-js": "^1.2.2",
+      "ws": "^8.23.0",
+      "js-yaml@^4": "^4.3.2",
+      "brace-expansion@^2": "^2.1.7"
     }
   },
   "packageManager": "pnpm@10.6.2",

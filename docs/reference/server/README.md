@@ -4,9 +4,13 @@ Pointer server is the backend engine for Pointer. It is an AI API gateway: it ow
 
 Pointer server is not an agent host and does not run local models. It does not own tool-execution loops, chat sessions, or OpenCode processes.
 
-## Pre-release contract
+## Contract
 
-The product has one public contract generation: V1. New implementations replace old code in place while the product remains pre-release; the YouEye-native integration begins with package version `0.2.0`.
+The product has one public contract generation: V1. The YouEye-native integration begins with package version `0.2.0`.
+Since 2026-11-22 installed YouEye boxes run Pointer for real and must keep updating, so V1 changes only
+compatibly: persisted data and anything read by a component that does not ship in the same Pointer release (the
+YouEye Control Panel, apps and clients calling the gateway, backups) never change meaning in place, and no V2 is
+added to get around that. A change that needs a break goes to the owner first, with alternatives.
 
 - Proxy routes include the OpenAI/Anthropic `/v1` surface and the Gemini CLI-compatible Google
   `/v1beta/models/*` GenerateContent surface.

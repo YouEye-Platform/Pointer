@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { CatalogModel } from "@/lib/catalog";
 import type { GroupDetail, GroupEntry, GroupSummary } from "@/lib/groups";
+import { useProviderLabel } from "@/lib/provider-names";
 
 export function ModelGroupStar({
   model,
@@ -19,6 +20,7 @@ export function ModelGroupStar({
   onChanged: () => Promise<void>;
 }) {
   const translateInterface = usePointerTranslations();
+  const providerLabel = useProviderLabel();
 
   const [open, setOpen] = useState(false);
   const [groupId, setGroupId] = useState("");
@@ -34,9 +36,9 @@ export function ModelGroupStar({
       value: `${provider.providerModelKey}\u0000${account.id}`,
       providerModelKey: provider.providerModelKey,
       providerAccountId: account.id,
-      label: `${provider.providerName} · ${account.nickname || account.id.slice(-6)}`,
+      label: `${providerLabel(provider.providerName)}, ${account.nickname || account.id.slice(-6)}`,
     }))),
-    [model.providers],
+    [model.providers, providerLabel],
   );
   const defaultMembership = defaultGroup?.entries.find((entry) => entry.catalogEntityId === model.id) ?? null;
   const membership = group?.entries.find((entry) => entry.catalogEntityId === model.id) ?? null;
@@ -177,7 +179,7 @@ export function ModelGroupStar({
             <label htmlFor={`star-provider-${model.id}`}>{translateInterface("Provider")}</label>
             <select id={`star-provider-${model.id}`} value={routeChoice} disabled={busy || groupLoading} onChange={(event) => setRouteChoice(event.target.value)}>
               <option value="">{translateInterface("Choose provider")}</option>
-              {unavailableMembershipRoute && membership?.providerAccountId && <option value={`${unavailableMembershipRoute.providerModelKey}\u0000${membership.providerAccountId}`} disabled>{unavailableMembershipRoute.providerName} {translateInterface("· provider no longer added")}</option>}
+              {unavailableMembershipRoute && membership?.providerAccountId && <option value={`${unavailableMembershipRoute.providerModelKey}\u0000${membership.providerAccountId}`} disabled>{providerLabel(unavailableMembershipRoute.providerName)} {translateInterface("· provider no longer added")}</option>}
               {availableRoutes.map((route) => (
                 <option key={route.value} value={route.value}>
                   {route.label}

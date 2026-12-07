@@ -10,6 +10,7 @@ import {
   normalizeManualModelAlias,
   reservedModelAliasMessage,
 } from "../services/model-aliases";
+import { validationErrorBody } from "../services/validation-errors";
 
 const app = new Hono<{ Variables: { user: AuthUser } }>();
 
@@ -167,11 +168,19 @@ app.get("/:id", async (c) => {
       .where(eq(schema.modelGroupEntries.groupId, inst.modelGroupId));
   }
 
+  // Screens name a provider by its own name ("openrouter"), never by its opaque row id.
+  const providerIds = [...new Set([...models, ...groupEntries].map((row: { providerId: string }) => row.providerId))];
+  const providerNames = new Map(providerIds.length
+    ? (await db.select({ id: schema.providers.id, name: schema.providers.name }).from(schema.providers)
+      .where(inArray(schema.providers.id, providerIds))).map((row) => [row.id, row.name])
+    : []);
+  const named = <T extends { providerId: string }>(row: T) => ({ ...row, providerName: providerNames.get(row.providerId) ?? null });
+
   return c.json({
     ...inst,
-    models,
+    models: models.map(named),
     keys,
-    groupEntries,
+    groupEntries: groupEntries.map(named),
     managedApplication: managedApplication ?? null,
   });
 });
@@ -337,7 +346,7 @@ app.post("/:id/provider-models", async (c) => {
   const user = c.get("user");
   const instanceId = c.req.param("id");
   const body = batchProviderModelsSchema.safeParse(await c.req.json());
-  if (!body.success) return c.json({ error: body.error.flatten() }, 400);
+  if (!body.success) return c.json(validationErrorBody(body.error), 400);
 
   const instance = await ownedInstance(instanceId, user.id);
   if (!instance) return c.json({ error: "Not found" }, 404);

@@ -1,7 +1,7 @@
 # Catalog V1 client contract
 
 Pointer server is the sole authority for model identity and catalog facts. Pointer web consumes one
-pre-release V1 contract and does not maintain a compatibility adapter.
+V1 contract and does not maintain a compatibility adapter.
 
 ## Endpoints
 
@@ -75,7 +75,9 @@ actual health without implying the catalog is freshly complete.
 
 ## Change discipline
 
-Because the product is pre-release, intentional breaking changes replace the existing V1 contract
-rather than adding a second versioned client path. Update Pointer server schemas, Pointer server tests, Pointer web types,
+Pointer server and Pointer web ship together in one Pointer release, so a change between just the two of them is
+made in both at once rather than through a second versioned client path. Anything outside that pair (stored data,
+the YouEye Control Panel, other clients) stays compatible within V1; a break there goes to the owner first, with
+alternatives. Update Pointer server schemas, Pointer server tests, Pointer web types,
 Pointer web pages, and both repositories' documentation in one reviewed change. Do not retain dead client
 adapters or alternate endpoints.

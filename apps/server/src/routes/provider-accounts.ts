@@ -15,6 +15,7 @@ import { registry } from "../providers/registry";
 import { syncProviderModels } from "../services/model-sync";
 import { fetchProviderModels } from "../providers/model-discovery";
 import { resolveProviderIconKey } from "../services/brand-icons";
+import { validationErrorBody } from "../services/validation-errors";
 
 const app = new Hono<{ Variables: { user: AuthUser } }>();
 app.use("*", authMiddleware);
@@ -153,7 +154,7 @@ app.get("/:id", async (c) => {
 app.post("/", async (c) => {
   const user = c.get("user");
   const body = createSchema.safeParse(await c.req.json());
-  if (!body.success) return c.json({ error: body.error.flatten() }, 400);
+  if (!body.success) return c.json(validationErrorBody(body.error), 400);
   const provider = registry.getProvider(body.data.providerId);
   if (!provider) return c.json({ error: "Provider not found", code: "provider_not_found" }, 404);
   let baseUrl: string | null = null;
@@ -196,7 +197,7 @@ app.post("/", async (c) => {
 app.put("/:id", async (c) => {
   const user = c.get("user");
   const body = updateSchema.safeParse(await c.req.json());
-  if (!body.success) return c.json({ error: body.error.flatten() }, 400);
+  if (!body.success) return c.json(validationErrorBody(body.error), 400);
   const account = await ownedAccount(c.req.param("id"), user.id);
   if (!account) return c.json({ error: "Account not found", code: "account_not_found" }, 404);
   const updates: Partial<typeof schema.providerAccounts.$inferInsert> = { updatedAt: new Date() };

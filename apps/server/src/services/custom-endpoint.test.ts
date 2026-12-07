@@ -20,7 +20,7 @@ describe("custom provider endpoint policy", () => {
 
 
 test("local policy permits LAN/loopback while keeping metadata and special destinations blocked", () => {
-  for (const address of ["10.0.0.4","192.168.31.211","127.0.0.1","::1","fd00::1","100.64.1.1"]) {
+  for (const address of ["10.0.0.4","192.168.1.211","127.0.0.1","::1","fd00::1","100.64.1.1"]) {
     expect(isAllowedEndpointAddress(address,true)).toBe(true);
     expect(isAllowedEndpointAddress(address,false)).toBe(false);
   }

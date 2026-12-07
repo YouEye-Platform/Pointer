@@ -44,7 +44,7 @@ share this contract, while hosted server search remains a separate capability.
 A grammar unsupported by the backend is a prompt instruction, not enforcement.
 Such responses carry `x-pointer-tool-grammar: prompt-only`; strict compatibility
 rejects this degradation. Backend and client validation are separate claims.
-Pointer and Crew do not retry generations automatically.
+Pointer does not retry generations automatically.
 
 ## Local provider accounts
 

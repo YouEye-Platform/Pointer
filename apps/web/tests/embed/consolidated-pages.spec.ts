@@ -8,10 +8,11 @@ test("merged routes preserve filters, encoded comparison IDs and current respons
     const fixture = window as any;
     fixture.fixtureRespond = async (path: string) => {
       const url = new URL(path, location.origin);
+      if (url.pathname === "/api/connections/providers") return Response.json([{ name: "local-test", adapter: "openai", baseUrl: "http://127.0.0.1:9", hasApiKey: false, authMode: "none", disabled: false }]);
       if (url.pathname === "/api/stats/summary") {
         const source = url.searchParams.get("source");
         if (source === "proxy") await new Promise(resolve => setTimeout(resolve, 700));
-        return Response.json({ days: 30, sample: { requests: 0, confidence: "low" }, totals: { requests: source === "proxy" ? 99 : source === "test" ? 7 : 0, inputTokens: 0, outputTokens: 0, totalCost: null, knownCostSamples: 0, errors: 0, successRate: null }, latency: { p50: null, p95: null }, throughput: { avg: null }, daily: [], recent: [] });
+        return Response.json({ days: 30, sample: { requests: 0, confidence: "low" }, totals: { requests: source === "proxy" ? 99 : source === "test" ? 7 : 3, inputTokens: 0, outputTokens: 0, totalCost: null, knownCostSamples: 0, errors: 0, successRate: null }, latency: { p50: null, p95: null }, throughput: { avg: null }, daily: [], recent: [] });
       }
       if (url.pathname === "/api/stats/breakdown") return Response.json({ group: url.searchParams.get("group"), items: [] });
       if (url.pathname === "/api/test-model/targets") return Response.json({ models: [], providers: [] });
@@ -23,14 +24,14 @@ test("merged routes preserve filters, encoded comparison IDs and current respons
     fixture.pointerSettings.navigate("/dashboard");
   });
   await expect(settings.getByRole("heading", { name: "Overview", exact: true })).toBeVisible();
-  await expect(settings.locator(".kpi-grid strong").first()).toHaveText("0");
-  await settings.getByLabel("Source", { exact: true }).selectOption("proxy");
-  await settings.getByLabel("Source", { exact: true }).selectOption("test");
-  await expect(settings.locator(".kpi-grid strong").first()).toHaveText("7");
+  await expect(settings.locator(".stat-value").first()).toHaveText("3");
+  await settings.getByRole("combobox", { name: "Source", exact: true }).selectOption("proxy");
+  await settings.getByRole("combobox", { name: "Source", exact: true }).selectOption("test");
+  await expect(settings.locator(".stat-value").first()).toHaveText("7");
   await page.waitForTimeout(850); // Allow the deliberately older response to arrive.
-  await expect(settings.locator(".kpi-grid strong").first()).toHaveText("7");
-  await settings.getByLabel("Group table by").selectOption("provider");
-  await expect(settings.getByRole("heading", { name: "Grouped by provider" })).toBeVisible();
+  await expect(settings.locator(".stat-value").first()).toHaveText("7");
+  await settings.getByRole("combobox", { name: "Group by", exact: true }).selectOption("provider");
+  await expect(settings.getByRole("heading", { name: "Usage by provider" })).toBeVisible();
   await page.evaluate(() => (window as any).pointerSettings.navigate("/test-model"));
   await expect(settings.getByRole("heading", { name: "Test model", exact: true })).toBeVisible();
   await settings.getByRole("button", { name: "Compare recorded usage" }).click();
@@ -61,31 +62,39 @@ test("model loading follows the selected table or grid without placeholder tabs"
 });
 
 test("combined Settings screens retain localized drafts, warnings and API values", async ({ page }) => {
-  await page.goto("/");
-  const settings = page.locator("#pointer-settings");
-  await expect(settings.getByRole("heading", { name: "Providers", exact: true })).toBeVisible();
-  await page.evaluate(() => {
+  // The fixture answers from the first request on, so the providers screen opens with a connected provider.
+  await page.addInitScript(() => {
     const fixture = window as any;
     fixture.fixtureRespond = async (path: string) => {
       const url = new URL(path, location.origin);
+      if (url.pathname === "/api/connections/providers") return Response.json([{ name: "local-test", adapter: "openai", baseUrl: "http://127.0.0.1:9", hasApiKey: false, authMode: "none", disabled: false }]);
       if (url.pathname === "/api/connections/sync") return Response.json({ models: 4, catalogWarning: "Synthetic catalog warning" });
-      if (url.pathname === "/api/stats/summary") return Response.json({ days: 30, sample: { requests: 0, confidence: "low" }, totals: { requests: 0, inputTokens: 0, outputTokens: 0, totalCost: null, knownCostSamples: 0, errors: 0, successRate: null }, latency: { p50: null, p95: null }, throughput: { avg: null }, daily: [], recent: [] });
+      if (url.pathname === "/api/stats/summary") return Response.json({ days: 30, sample: { requests: 0, confidence: "low" }, totals: { requests: 3, inputTokens: 0, outputTokens: 0, totalCost: null, knownCostSamples: 0, errors: 0, successRate: null }, latency: { p50: null, p95: null }, throughput: { avg: null }, daily: [], recent: [] });
       if (url.pathname === "/api/stats/breakdown") return Response.json({ group: url.searchParams.get("group"), items: [] });
       if (url.pathname === "/api/test-model/targets") return Response.json({ models: [], providers: [] });
     };
   });
+  await page.goto("/");
+  const settings = page.locator("#pointer-settings");
+  await expect(settings.getByRole("heading", { name: "Providers", exact: true })).toBeVisible();
   await settings.getByRole("button", { name: "Refresh models", exact: true }).click();
-  await expect(settings.getByRole("status")).toContainText("Synthetic catalog warning");
+  await expect(settings.getByRole("status").filter({ hasText: "Synthetic catalog warning" })).toBeVisible();
   await page.evaluate(() => (window as any).pointerSettings.setLocale("ru-RU"));
   await expect(settings.getByRole("heading", { name: "Провайдеры", exact: true })).toBeVisible();
+  await settings.getByRole("button", { name: "Добавить провайдера", exact: true }).click();
   await settings.getByLabel("Найти провайдера", { exact: true }).fill("Provider draft");
   await page.evaluate(() => (window as any).pointerSettings.setLocale("de-DE"));
   await expect(settings.getByLabel("Anbieter suchen", { exact: true })).toHaveValue("Provider draft");
-  await expect(settings.getByRole("heading", { name: "Keine passenden Anbieter", exact: true })).toBeVisible();
+  await expect(settings.getByRole("dialog").getByRole("status")).toHaveText("Keine Anbieter entsprechen Ihrer Suche.");
+  await page.keyboard.press("Escape");
+  await expect(settings.getByRole("dialog")).toHaveCount(0);
   await page.evaluate(() => { (window as any).pointerSettings.setLocale("ru-RU"); (window as any).pointerSettings.navigate("/dashboard"); });
   await expect(settings.getByRole("heading", { name: "Обзор", exact: true })).toBeVisible();
   await settings.locator("#usage-entity").selectOption("provider");
-  await settings.locator("#usage-entity-id").fill("synthetic-provider");
+  // Typed key by key, as a person does: each change loads new numbers and the field keeps its focus.
+  await settings.locator("#usage-entity-id").pressSequentially("synthetic-provider");
+  await expect(settings.locator("#usage-entity-id")).toBeFocused();
+  await expect(settings.locator("#usage-entity-id")).toHaveValue("synthetic-provider");
   await settings.locator("#usage-group").selectOption("source");
   await expect.poll(() => page.evaluate(() => (window as any).fixtureRequests.some((request: string) => {
     if (!request.startsWith("pointer-settings:/api/stats/breakdown?")) return false;

@@ -28,6 +28,7 @@ import providersRoutes from "./routes/providers";
 import providerAccountsRoutes from "./routes/provider-accounts";
 import googleProxyRoutes from "./routes/google";
 import inferenceRoutes from "./routes/inference";
+import mediaRoutes from "./routes/media";
 import sourcesRoutes from "./routes/sources";
 import statsRoutes from "./routes/stats";
 import testModelRoutes from "./routes/test-model";
@@ -241,6 +242,7 @@ function mountInferenceRoutes(app: Hono<AppEnv>) {
   app.use("/v1beta/*", gatewayRequestIdMiddleware());
   app.route("/v1", modelsRoutes);
   app.route("/v1", inferenceRoutes);
+  app.route("/v1", mediaRoutes);
   app.route("/v1beta", googleProxyRoutes);
 }
 

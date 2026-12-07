@@ -152,9 +152,12 @@ custom endpoints are revalidated before provider use.
 | DELETE | `/:id/entries/:eid` | Remove an entry and compact positions |
 
 Entry positions are zero-based, unique, contiguous, and server-owned. The first three enabled
-entries route the hidden role aliases `big`/`opus`/`default`,
+chat entries (image, speech, video and text-to-speech entries are skipped) route the hidden role aliases `big`/`opus`/`default`,
 `medium`/`sonnet`/`secondary`, and `small`/`haiku`/`utility`. Reserved role names are rejected as
 manual aliases with `reserved_model_alias`.
+
+Each entry carries its model's `kind` (`chat`, `image`, `speech`, `video` or `tts`). Routing rules
+(`PUT /:id/routing`) take chat entries only; a rule with another kind is refused with `400`.
 
 Group detail returns canonical human-readable model identity, exact selected provider identity,
 provider availability, and Pointer server-computed `hiddenAliases`. One canonical entity may appear at most
@@ -178,8 +181,12 @@ credential for the same provider.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/models` | Display names + `context_window`, `max_output`, `pricing`, `capabilities`. Filtered by the key's allowlist. |
+| GET | `/models` | Display names + `kind`, `context_window`, `max_output`, `pricing`, `capabilities`. Filtered by the key's allowlist. |
 | POST | `/chat/completions` | OpenAI Chat Completions. `stream: true` for SSE. |
+| POST | `/images/generations`, `/images/edits` | OpenAI images, JSON only, at most 64 MiB. An `image` model. |
+| POST | `/audio/transcriptions` | OpenAI transcription, multipart with `file` (at most 25 MB) and `model`, body at most 32 MiB. A `speech` model. |
+| POST | `/videos` | OpenAI video job, JSON or multipart, at most 64 MiB. A `video` model. Returns the job with a `video_ptr_…` id. |
+| GET | `/videos/{id}`, `/videos/{id}/content` | The job, or its file (`?variant=video\|thumbnail\|spritesheet`), for an id this key's instance was given. |
 | POST | `/messages` | Anthropic Messages. Send `anthropic-version: 2023-06-01`. |
 | POST | `/responses` | OpenAI Responses. |
 | GET | `/v1beta/models` | Google model resources using Pointer display names and route-supported methods. |
@@ -198,6 +205,20 @@ See [OpenCodex engine](../../opencodex-engine.md) for the runtime boundary.
 The `model` field normally uses a **display name** from `GET /v1/models` (case-insensitive and
 trimmed). The hidden group role aliases documented above are also valid even though discovery never
 lists them. Unknown model → 404. No configured provider key for the resolved provider → 401.
+
+Each route takes models of its own kind. A chat route given an image, speech or video model, or a
+media route given a model of another kind, answers `400 model_kind_mismatch` naming the route that
+serves it, for example `Painter makes images; use /v1/images/generations`. A text-to-speech (`tts`)
+model is listed but no route serves it yet (the engine has no `/v1/audio/speech`); every route
+refuses it with `400 model_kind_mismatch`. A media model's
+`/v1beta` resource lists no generation methods. A routing rule's name is refused on the media
+routes. Image and transcription jobs go through the ChatGPT sign-in: the engine picks the connection
+itself and uses an OpenAI API key only while the ChatGPT connection is off, which it never is on
+an ordinary instance. The model must come from the connection the engine will use; otherwise the
+answer is `400 media_connection_unsupported`, naming that connection. A caller's `user` field is scoped to the instance before it reaches the provider. Video jobs need a connection whose provider has `videoApi:
+"openai"`. A body over the route's limit answers `413 request_too_large`; an unknown or foreign
+video id answers `404 video_not_found`. Media requests are recorded in usage like chat, with the
+token counts the provider reports.
 
 All four formats use the same typed V1 intermediate representation. Pointer parses the public
 request, replaces the display model with the exact provider raw ID, validates requested model
@@ -278,7 +299,8 @@ and percentile. Clients may choose any descriptor-specific sort without hardcodi
 
 The list defaults at the API level to `availability=all`; clients may request
 `availability=available` or diagnostic `availability=unavailable`. Search, creator, capability,
-provider, source, sort, order, page, and page-size filters remain available. Every provider route
+provider, source, sort, order, page, and page-size filters remain available, and `kind=chat|image|speech|video|tts`
+selects models by what they make. Every item carries its `kind`. Every provider route
 returns `providerModelKey`, provider identity, exact raw model ID, pricing/capabilities/limits, and
 `available`. Availability means the authenticated user owns a connection for that provider.
 Instances, linked groups, shared keys, and global provider status are not inputs.

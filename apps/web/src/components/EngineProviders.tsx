@@ -15,8 +15,9 @@ import { ProviderAccounts } from "./ProviderAccounts";
 import { IconAvatar } from "@/components/IconAvatar";
 import { Modal } from "@/components/Modal";
 import { inventory, type Preset, type Inventory } from "@/lib/provider-inventory";
+import { connectionFix, connectionTone } from "@/lib/provider-state";
+import { Banner, EmptyState, Icon, PageHeader, Section, StateWord } from "./ui";
 
-type Account = { id: string; email?: string; alias?: string; label?: string; plan?: string; hasCredential?: boolean; isMain?: boolean };
 type Login = { flowId?: string; url: string; deviceCode?: string; instructions?: string };
 
 function webLink(value?: string) {
@@ -24,9 +25,45 @@ function webLink(value?: string) {
 }
 
 const providerName = (preset: Preset) => preset.oauthProvider || preset.id;
+/** How a provider is connected, in the words of its connect step. */
+const WAYS: Array<{ heading: string; hint: string; match: (preset: Preset) => boolean }> = [
+  { heading: "Sign in with your account", hint: "Use a subscription you already have.", match: preset => preset.auth === "forward" || preset.auth === "oauth" },
+  { heading: "Connect with an API key", hint: "Paste a key from the provider's website.", match: preset => preset.auth !== "forward" && preset.auth !== "oauth" && preset.auth !== "local" && preset.id !== "custom" },
+  { heading: "On your network", hint: "A model server in your home, or any compatible endpoint.", match: preset => preset.auth === "local" || preset.id === "custom" },
+];
+const wayOf = (preset: Preset) => preset.auth === "forward" || preset.auth === "oauth" ? "Signed-in account" : preset.auth === "local" ? "Local endpoint" : preset.id === "custom" ? "Custom endpoint" : "API key";
+
+/** API-key providers most households start with; the rest are one press away. */
+const COMMON_KEY_PROVIDERS = new Set(["openai", "openai-apikey", "anthropic", "anthropic-apikey", "google", "gemini", "mistral", "openrouter", "deepseek", "groq", "azure-openai"]);
+
+/** Providers grouped by how they connect, as a compact list of names; each one opens its page. */
+function ProviderChoices({ presets, connected, query, onChoose }: { presets: Preset[]; connected: (preset: Preset) => boolean; query: string; onChoose?: () => void }) {
+  const translateInterface = usePointerTranslations();
+  const number = (value: number) => new Intl.NumberFormat(translateInterface.locale).format(value);
+  const [expanded, setExpanded] = useState<string[]>([]);
+  const searching = Boolean(query.trim());
+  const matches = presets.filter(row => `${row.label} ${row.id}`.toLowerCase().includes(query.trim().toLowerCase()));
+  if (!matches.length) return <p role="status" className="muted">{translateInterface("No providers match your search.")}</p>;
+  return <div className="provider-ways">{WAYS.map(way => {
+    const rows = matches.filter(way.match).sort((a, b) => a.label.localeCompare(b.label));
+    if (!rows.length) return null;
+    const common = rows.filter(row => COMMON_KEY_PROVIDERS.has(row.id) || connected(row));
+    const short = !searching && !expanded.includes(way.heading) && common.length > 0 && rows.length > common.length + 3;
+    const shown = short ? common : rows;
+    return <section key={way.heading} className="provider-way" aria-label={translateInterface(way.heading)}>
+      <div className="provider-way-head"><h3>{translateInterface(way.heading)}</h3><p className="help">{translateInterface(way.hint)}</p></div>
+      <div className="choice-grid">{shown.map(preset => <Link key={preset.id} className="choice" href={`/providers/${encodeURIComponent(preset.id)}`} onClick={onChoose}>
+        <IconAvatar iconKey={preset.id} name={preset.label} size={24} />
+        <span><strong>{preset.label}</strong>{connected(preset) && <small>{translateInterface("Connected")}</small>}</span>
+      </Link>)}</div>
+      {short && <button type="button" className="btn-quiet btn-sm provider-way-more" onClick={() => setExpanded(list => [...list, way.heading])}><Icon name="chevron" size={16} />{translateInterface("Show all {count}", {count: number(rows.length)})}</button>}
+    </section>;
+  })}</div>;
+}
 
 export function Providers() {
   const translateInterface = usePointerTranslations();
+  const number = (value: number) => new Intl.NumberFormat(translateInterface.locale).format(value);
 
   const [data, setData] = useState<Inventory | null>(null);
   const [search, setSearch] = useState("");
@@ -36,45 +73,64 @@ export function Providers() {
   const [adding, setAdding] = useState(false);
   const [addSearch, setAddSearch] = useState("");
   const load = useCallback(async () => { setError(""); setData(await inventory()); }, []);
-  useEffect(() => { void load().catch(error => setError(translateInterface("The request could not finish. Try again."))); }, [load, translateInterface]);
+  useEffect(() => { void load().catch(() => setError(translateInterface("The request could not finish. Try again."))); }, [load, translateInterface]);
   async function refresh() {
     setBusy(true); setError(""); setNotice("");
     try {
       const result = await api.post<{ models: number; catalogWarning?: string }>("/api/connections/sync", {});
-      setNotice(result.catalogWarning ? translateInterface("Models refreshed with a catalog warning: {details}", {details: result.catalogWarning}) : translateInterface("Provider routes refreshed: {count}. Add models to groups to use them in your apps.", {count: new Intl.NumberFormat(translateInterface.locale).format(result.models)}));
+      setNotice(result.catalogWarning ? translateInterface("Models refreshed with a catalog warning: {details}", {details: result.catalogWarning}) : translateInterface("Provider routes refreshed: {count}. Add models to groups to use them in your apps.", {count: number(result.models)}));
       await load();
-    } catch (error) { setError(translateInterface("The request could not finish. Try again.")); } finally { setBusy(false); }
+    } catch { setError(translateInterface("The request could not finish. Try again.")); } finally { setBusy(false); }
   }
   const connected = (preset: Preset) => data?.providers.find(row => row.name === providerName(preset));
-  const choices = data?.presets.filter(row => row.id !== "custom" && connected(row)?.connection?.setup && `${row.label} ${row.id}`.toLowerCase().includes(search.toLowerCase()))
-    .sort((a, b) => Number(Boolean(connected(b))) - Number(Boolean(connected(a))) || a.label.localeCompare(b.label)) ?? [];
-  return <div className="connections-page">
-    <header className="connections-heading"><div><h1>{translateInterface("Providers")}</h1><p className="muted">{translateInterface("Connect a provider, then add its models to groups for your apps.")}</p></div>
-      <div className="connection-model-actions"><button className="btn-primary" disabled={!data} onClick={() => { setAddSearch(""); setAdding(true); }}>{translateInterface("Add Provider")}</button>
-        <button disabled={busy || !data} onClick={() => void refresh()}>{busy ? translateInterface("Refreshing models…") : translateInterface("Refresh models")}</button></div></header>
-    {error && <p className="error" role="alert">{error}</p>}{notice && <p className="connection-notice" role="status">{notice}</p>}
-    <label className="connection-search">{translateInterface("Find a provider")}<input type="search" value={search} onChange={event => setSearch(event.target.value)} /></label>
-    {!data ? error ? <button onClick={() => void load().catch(error => setError(translateInterface("The request could not finish. Try again.")))}>{translateInterface("Retry loading providers")}</button> : <CardsSkeleton label={translateInterface("Loading providers")} className="provider-card-grid" /> : choices.length === 0 ? <div className="card empty-state"><h2>{search ? translateInterface("No matching providers") : translateInterface("Add your first provider")}</h2><p className="muted">{search ? translateInterface("Try a different provider name.") : translateInterface("Connect an account, API key or local endpoint to start using models.")}</p></div> :
-      <ul className="provider-card-grid">{choices.map(preset => {
-        const configured = connected(preset);
-        const count = data.models.filter(row => row.provider === providerName(preset)).length;
-        return <li className="card" key={preset.id}><Link href={`/providers/${encodeURIComponent(preset.id)}`}>
-          <div className="model-identity"><IconAvatar iconKey={preset.id} name={preset.label} /><strong>{preset.label}</strong></div>
-          <span className="provider-state">{translateInterface(configured?.connection?.label ?? "Sign-in required")}</span>
-          <span className="muted">{translateInterface("{count} discovered models", {count: new Intl.NumberFormat(translateInterface.locale).format(count)})}</span>
-        </Link></li>;
-      })}</ul>}
-    {adding && <Modal title={translateInterface("Add Provider")} onClose={() => setAdding(false)}>
-      <p className="muted">{translateInterface("Choose how you want to connect. Your existing accounts are kept.")}</p>
-      <div className="field"><label htmlFor="add-provider-search">{translateInterface("Find a provider")}</label><input id="add-provider-search" type="search" value={addSearch} onChange={event => setAddSearch(event.target.value)} placeholder={translateInterface("Search providers")} /></div>
-      <ul className="provider-choice-list">
-        {data?.presets.filter(row => `${row.label} ${row.id}`.toLowerCase().includes(addSearch.toLowerCase())).sort((a, b) => a.label.localeCompare(b.label)).map(preset =>
-          <li key={preset.id}><Link href={`/providers/${encodeURIComponent(preset.id)}`} onClick={() => setAdding(false)}>
-            <IconAvatar iconKey={preset.id} name={preset.label} size={30} />
-            <span><strong>{preset.label}</strong><small>{connected(preset)?.connection?.setup ? translateInterface("Manage connection or add an account") : preset.auth === "forward" || preset.auth === "oauth" ? translateInterface("Sign in with your account") : preset.auth === "local" ? translateInterface("Connect your endpoint") : translateInterface("Connect with an API key")}</small></span><span aria-hidden="true">→</span>
-          </Link></li>)}
-      </ul>
-      {data && !data.presets.some(row => `${row.label} ${row.id}`.toLowerCase().includes(addSearch.toLowerCase())) && <p role="status" className="muted">{translateInterface("No providers match your search.")}</p>}
+  const configured = data?.presets.filter(row => row.id !== "custom" && connected(row)?.connection?.setup) ?? [];
+  const choices = configured.filter(row => `${row.label} ${row.id}`.toLowerCase().includes(search.toLowerCase()))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  const attention = configured.filter(row => connectionTone(connected(row)?.connection?.label) === "warning");
+  const first = attention[0];
+  const firstFix = first ? connectionFix(connected(first)?.connection?.label) : undefined;
+  const openAdd = () => { setAddSearch(""); setAdding(true); };
+
+  return <div className="page providers">
+    <PageHeader title={translateInterface("Providers")} description={translateInterface("Connect a provider, then add its models to groups for your apps.")}
+      actions={configured.length > 0 && <><button type="button" disabled={busy || !data} onClick={() => void refresh()}><Icon name="refresh" size={16} />{busy ? translateInterface("Refreshing models…") : translateInterface("Refresh models")}</button>
+        <button type="button" className="btn-primary" disabled={!data} onClick={openAdd}><Icon name="plus" size={16} />{translateInterface("Add a provider")}</button></>} />
+    {error && <div className="notice danger" role="alert"><Icon name="fail" /><div>{error}{!data && <button type="button" className="btn-sm" onClick={() => void load().catch(() => setError(translateInterface("The request could not finish. Try again.")))}>{translateInterface("Retry loading providers")}</button>}</div></div>}
+    {notice && <div className="notice success" role="status"><Icon name="ok" /><div>{notice}</div></div>}
+    {first && <Banner title={attention.length > 1 ? translateInterface("Some providers need attention") : connected(first)?.connection?.label === "Sign-in required" ? translateInterface("Sign in again to use {provider}", {provider: first.label}) : translateInterface("{provider} needs attention", {provider: first.label})}
+      actions={<Link className="btn btn-primary" href={`/providers/${encodeURIComponent(first.id)}`}>{firstFix ? attention.length > 1 ? translateInterface("{action}: {provider}", {action: translateInterface(firstFix), provider: first.label}) : translateInterface(firstFix) : translateInterface("Open {provider}", {provider: first.label})}</Link>}>
+      <p>{attention.length > 1 || connected(first)?.connection?.label !== "Sign-in required" ? translateInterface("{providers}: sign in again or add a key. Their models are unavailable until then.", {providers: attention.map(row => row.label).join(", ")}) : translateInterface("Its models are unavailable to your apps until then. Requests use the next model in their group.")}</p>
+    </Banner>}
+
+    {!data ? !error && <CardsSkeleton label={translateInterface("Loading providers")} count={3} className="stack" />
+      : configured.length === 0
+        ? <Section id="choose" title={translateInterface("Connect your first provider")} description={translateInterface("A provider is where the AI models run: a service you sign in to, one you have a key for, or a model server on your network.")}>
+            <div className="search-input provider-search"><Icon name="search" /><label className="sr-only" htmlFor="first-provider-search">{translateInterface("Find a provider")}</label><input id="first-provider-search" type="search" value={addSearch} onChange={event => setAddSearch(event.target.value)} placeholder={translateInterface("Search providers")} /></div>
+            <ProviderChoices presets={data.presets} connected={() => false} query={addSearch} />
+          </Section>
+        : <Section id="connected" title={translateInterface("Connected providers")} description={translateInterface("{count} providers, {models} discovered models. Open one to manage its accounts, models and prices.", {count: configured.length, models: data.models.length})}>
+            {configured.length > 5 && <div className="search-input"><Icon name="search" /><label className="sr-only" htmlFor="provider-search">{translateInterface("Find a provider")}</label><input id="provider-search" type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder={translateInterface("Find a provider")} /></div>}
+            {choices.length === 0 ? <p className="muted" role="status">{translateInterface("Try a different provider name.")}</p> :
+            <ul className="list">{choices.map(preset => {
+              const row = connected(preset);
+              const label = row?.connection?.label ?? "Sign-in required";
+              const fix = connectionFix(label);
+              const count = data.models.filter(model => model.provider === providerName(preset)).length;
+              return <li key={preset.id}><Link className="list-row wide" href={`/providers/${encodeURIComponent(preset.id)}`}>
+                <span className="row-lead"><IconAvatar iconKey={preset.id} name={preset.label} size={28} /></span>
+                <span className="row-main"><strong>{preset.label}</strong><span className="row-sub">{translateInterface(wayOf(preset))}{row?.baseUrl && preset.auth === "local" ? <>, <span className="mono">{row.baseUrl}</span></> : null}</span></span>
+                <span className="row-meta"><StateWord tone={connectionTone(label)}>{translateInterface(label)}</StateWord><span>{translateInterface("{count} discovered models", {count})}</span></span>
+                {fix ? <span className="row-end"><span className="btn btn-sm">{translateInterface(fix)}</span></span> : <Icon name="right" className="row-chevron" />}
+              </Link></li>;
+            })}</ul>}
+          </Section>}
+
+    {adding && <Modal title={translateInterface("Add a provider")} onClose={() => setAdding(false)}>
+      <div className="form-stack">
+        <p className="muted">{translateInterface("Choose how you want to connect. Your existing accounts are kept.")}</p>
+        <div className="search-input"><Icon name="search" /><label className="sr-only" htmlFor="add-provider-search">{translateInterface("Find a provider")}</label><input id="add-provider-search" type="search" value={addSearch} onChange={event => setAddSearch(event.target.value)} placeholder={translateInterface("Search providers")} /></div>
+        {data && <ProviderChoices presets={data.presets} connected={preset => Boolean(connected(preset)?.connection?.setup)} query={addSearch} onChoose={() => setAdding(false)} />}
+      </div>
     </Modal>}
   </div>;
 }
@@ -88,19 +144,23 @@ export function ProviderDetail({ id }: { id: string }) {
   const [error, setError] = useState(""); const [notice, setNotice] = useState(""); const [busy, setBusy] = useState("");
   const [key, setKey] = useState(""); const [label, setLabel] = useState(""); const [name, setName] = useState("");
   const [endpoint, setEndpoint] = useState(""); const [adapter, setAdapter] = useState("openai-chat");
-  const [privateNetwork, setPrivateNetwork] = useState(false);
+  const [privateNetwork, setPrivateNetwork] = useState(false); const [videoJobs, setVideoJobs] = useState(false);
   const [flow, setFlow] = useState<Login | null>(null); const [code, setCode] = useState(""); const [search, setSearch] = useState("");
+  // Google may disable an account that signs in to Antigravity through a third-party proxy;
+  // the engine refuses that sign-in until the person has acknowledged it.
+  const [riskAccepted, setRiskAccepted] = useState(false);
   const preset = data?.presets.find(row => row.id === id);
   const provider = preset ? providerName(preset) : id;
   const current = data?.providers.find(row => row.name === provider);
   const auth = preset?.auth ?? "key";
+  const signIn = auth === "forward" || auth === "oauth";
   const load = useCallback(async () => {
     setError(""); const next = await inventory(); setData(next);
     const chosen = next.presets.find(row => row.id === id);
     if (!chosen) return;
     setRevision(value => value + 1);
   }, [id]);
-  useEffect(() => { void load().catch(error => setError(translateInterface("The request could not finish. Try again."))); }, [load, translateInterface]);
+  useEffect(() => { void load().catch(() => setError(translateInterface("The request could not finish. Try again."))); }, [load, translateInterface]);
   useEffect(() => { setEndpoint(current?.baseUrl || preset?.baseUrl || ""); setAdapter(current?.adapter || preset?.adapter || "openai-chat"); }, [current?.baseUrl, current?.adapter, preset?.baseUrl, preset?.adapter]);
   const refresh = useCallback(async () => {
     const result = await api.post<{ models: number; catalogWarning?: string }>("/api/connections/sync", {});
@@ -110,7 +170,7 @@ export function ProviderDetail({ id }: { id: string }) {
   async function perform(action: string, task: () => Promise<void>) {
     if (busy) return;
     setBusy(action); setError(""); setNotice("");
-    try { await task(); } catch (error) { setError(translateInterface("The request could not finish. Try again.")); } finally { setBusy(""); }
+    try { await task(); } catch { setError(translateInterface("The request could not finish. Try again.")); } finally { setBusy(""); }
   }
   useEffect(() => {
     if (!flow) return;
@@ -124,7 +184,7 @@ export function ProviderDetail({ id }: { id: string }) {
           setError(translateInterface("Sign-in expired. Start again to continue.")); setFlow(null); return;
         }
         if (status.done || status.status === "done") { setFlow(null); await refresh(); return; }
-      } catch (error) { if (!cancelled) setError(translateInterface("The request could not finish. Try again.")); }
+      } catch { if (!cancelled) setError(translateInterface("The request could not finish. Try again.")); }
       if (!cancelled) timer = setTimeout(poll, 2500);
     };
     void poll(); return () => { cancelled = true; clearTimeout(timer); };
@@ -142,63 +202,116 @@ export function ProviderDetail({ id }: { id: string }) {
           ...preset?.provider, adapter, baseUrl: endpoint.trim(), allowPrivateNetwork: privateNetwork,
           responsesPath: preset?.responsesPath, chatCompletionsPath: preset?.chatCompletionsPath, defaultModel: preset?.defaultModel,
           ...(key.trim() ? { apiKey: key.trim() } : {}),
+          ...(id === "custom" && videoJobs ? { videoApi: "openai" } : {}),
         } });
       }
       setKey(""); setLabel(""); await refresh();
       if (id === "custom") router.push(`/providers/${encodeURIComponent(target)}`);
     });
   }
-  const models = data?.models.filter(row => row.provider === provider && `${modelLabel(row)} ${row.id}`.toLowerCase().includes(search.toLowerCase())) ?? [];
-  return <div className="connections-page">
-    <Link href="/providers">{translateInterface("← Providers")}</Link>
-    <header className="connections-heading"><div><h1>{preset?.label || id}</h1><p className="muted">{current?.connection?.setup ? translateInterface(current.connection.label) : translateInterface("Connect this provider to make its models available.")}</p></div>
-      <button disabled={Boolean(busy) || !data} onClick={() => void perform("refresh", refresh)}>{busy === "refresh" ? translateInterface("Refreshing models…") : translateInterface("Refresh models")}</button></header>
-    {error && <p className="error" role="alert">{error}</p>}{notice && <p className="connection-notice" role="status">{notice}</p>}
-    {!data ? error ? <button onClick={() => void load().catch(error => setError(translateInterface("The request could not finish. Try again.")))}>{translateInterface("Retry loading provider")}</button> : <div className="stack"><FormSkeleton label={translateInterface("Loading provider accounts")} fields={2} /><FormSkeleton label={translateInterface("Loading provider settings")} /></div> : !preset ? <p role="status">{translateInterface("Provider not found. Choose a provider or add a custom endpoint.")}</p> : <>
-      <section className="card"><h2>{translateInterface("Accounts")}</h2>
-        <ProviderAccounts provider={provider} auth={auth} configured={Boolean(current)} revision={revision} onChanged={refresh} onReauthenticate={account => { void perform("login", async () => {
-          setFlow(await api.post<Login>(`/api/connections/${auth === "forward" ? "codex-auth" : "oauth"}/login`, auth === "forward" ? { accountId: account.id, reauth: true } : { provider, accountId: account.id, reauth: true, addAccount: true, openBrowser: false }));
-        }); }} />
-        {auth === "forward" || auth === "oauth" ? <>
-          {!flow && <button className="btn-primary" disabled={Boolean(busy) || auth === "oauth" && !data.oauth.includes(provider)} onClick={() => void perform("login", async () => {
-            setFlow(await api.post<Login>(`/api/connections/${auth === "forward" ? "codex-auth" : "oauth"}/login`, auth === "forward" ? {} : { provider, addAccount: true, openBrowser: false }));
-          })}>{busy === "login" ? translateInterface("Starting sign-in…") : translateInterface("Connect account")}</button>}
-          {auth === "oauth" && !data.oauth.includes(provider) && <p className="muted">{translateInterface("This provider's sign-in is not available through the installed engine's supported management interface.")}</p>}
-          {flow && <div className="connection-login"><p role="status">{translateInterface("Finish signing in with the provider.")}</p>
-            {flow.deviceCode && <strong className="connection-code mono">{flow.deviceCode}</strong>}
-            {webLink(flow.url) && <a className="btn btn-primary" href={webLink(flow.url)} target="_blank" rel="noreferrer">{translateInterface("Open sign-in page")}</a>}
-            {flow.instructions && <p>{flow.instructions}</p>}
-            {!flow.deviceCode && <form className="connection-form" onSubmit={event => { event.preventDefault(); void perform("code", async () => {
-              await api.post(`/api/connections/${auth === "forward" ? "codex-auth" : "oauth"}/login/code`, auth === "forward" ? { flowId: flow.flowId, code } : { provider, input: code }); setCode("");
-            }); }}><label>{translateInterface("Redirect URL or authorization code")}<input value={code} onChange={event => setCode(event.target.value)} autoComplete="off" required /></label><button disabled={Boolean(busy)}>{translateInterface("Complete sign-in")}</button></form>}
-            <button disabled={Boolean(busy)} onClick={() => void perform("cancel", async () => {
-              await api.post(`/api/connections/${auth === "forward" ? "codex-auth" : "oauth"}/login/cancel`, auth === "forward" ? { flowId: flow.flowId } : { provider }); setFlow(null); setCode("");
-            })}>{translateInterface("Cancel sign-in")}</button>
-          </div>}
-        </> : <form className="connection-form" onSubmit={connectKey}>
-          {id === "custom" && <label>{translateInterface("Provider name")}<input value={name} onChange={event => setName(event.target.value)} pattern="[A-Za-z0-9._-]+" required /></label>}
-          {!current && <>
-            {preset.baseUrlChoices?.length ? <label>{translateInterface("Endpoint option")}<select value={endpoint} onChange={event => setEndpoint(event.target.value)}><option value={endpoint}>{translateInterface("Current endpoint")}</option>{preset.baseUrlChoices.filter(row => row.baseUrl).map(row => <option key={row.id} value={row.baseUrl}>{row.label}</option>)}</select></label> : null}
-            <label>{translateInterface("Endpoint URL")}<input type="url" value={endpoint} onChange={event => setEndpoint(event.target.value)} required placeholder="https://your-provider.example/v1" /></label>
-            {id === "custom" && <label>{translateInterface("Compatible API")}<select value={adapter} onChange={event => setAdapter(event.target.value)}><option value="openai-chat">OpenAI Chat Completions</option><option value="openai-responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option></select></label>}
-            <label className="connection-checkbox"><input type="checkbox" checked={privateNetwork} onChange={event => setPrivateNetwork(event.target.checked)} />{translateInterface("Allow an endpoint on a private network")}</label>
-          </>}
-          {current && <p className="muted">{current.hasApiKey ? translateInterface("An API key is configured. Add another key to the provider's account pool.") : translateInterface("This provider is configured without an API key.")}</p>}
-          <label>{translateInterface("API key")}{preset.keyOptional || auth === "local" || id === "custom" ? translateInterface(" (if required)") : ""}<input type="password" autoComplete="off" value={key} onChange={event => setKey(event.target.value)} required={Boolean(current) || !(preset.keyOptional || auth === "local" || id === "custom")} /></label>
-          {current && <label>{translateInterface("Key label (optional)")}<input value={label} onChange={event => setLabel(event.target.value)} /></label>}
-          {webLink(preset.dashboardUrl) && <a href={webLink(preset.dashboardUrl)} target="_blank" rel="noreferrer">{translateInterface("Open provider dashboard")}</a>}
-          <button className="btn-primary" disabled={Boolean(busy)} type="submit">{busy === "save" ? translateInterface("Connecting…") : current ? translateInterface("Add API key") : translateInterface("Connect provider")}</button>
-        </form>}
-      </section>
-      {current && <ProviderOperations name={provider} disabled={current.disabled === true} onChanged={refresh} />}
-      {current && <ProviderSettings name={provider} models={data.models.filter(row => row.provider === provider)} onChanged={refresh} />}
-      {current && <ProviderModelControls key={provider} name={provider} models={data.models.filter(row => row.provider === provider)} onChanged={refresh} />}
-      <section className="card connection-models"><div className="spread"><h2>{translateInterface("Models")}</h2><Link href="/models">{translateInterface("Open model catalog")}</Link></div>
-        <p className="muted">{translateInterface("All discovered models are available to add to groups. Your apps can only use models in their assigned group.")}</p>
-        <label>{translateInterface("Find a model")}<input type="search" value={search} onChange={event => setSearch(event.target.value)} /></label>
-        {models.length === 0 ? <p role="status">{current ? translateInterface("No models found. Refresh models or check this provider's account.") : translateInterface("Connect an account to discover its models.")}</p> :
-          <ul className="connection-model-list">{models.map(row => <li key={row.namespaced}><strong>{modelLabel(row)}</strong><span className="muted mono">{row.id}</span></li>)}</ul>}
-      </section>
-    </>}
+  const antigravity = auth === "oauth" && provider === "google-antigravity";
+  const startSignIn = () => void perform("login", async () => {
+    setFlow(await api.post<Login>(`/api/connections/${auth === "forward" ? "codex-auth" : "oauth"}/login`, auth === "forward" ? {} : { provider, addAccount: true, openBrowser: false, ...(antigravity ? { acknowledgeAntigravityRisk: true } : {}) }));
+  });
+  const allModels = data?.models.filter(row => row.provider === provider) ?? [];
+  const models = allModels.filter(row => `${modelLabel(row)} ${row.id}`.toLowerCase().includes(search.toLowerCase()));
+  const stateLabel = current?.connection?.setup ? current.connection.label : undefined;
+  const fix = connectionFix(stateLabel);
+  const keyOptional = Boolean(preset?.keyOptional || auth === "local" || id === "custom");
+  const signInUnavailable = auth === "oauth" && !data?.oauth.includes(provider);
+
+  // Antigravity's warning, before any sign-in starts. With an account connected, "Sign in again" on that
+  // account needs it too, so it sits above the accounts, not in the collapsed "Add another account".
+  const riskNotice = !flow && antigravity && <div className="notice warning connection-risk" role="note"><Icon name="warn" /><div>
+    <p>{translateInterface("Google may disable a Google account that signs in to Antigravity through a tool like this one. Use an account you can afford to lose.")}</p>
+    <label className="check"><input type="checkbox" checked={riskAccepted} onChange={event => setRiskAccepted(event.target.checked)} /><span>{translateInterface("I understand that Google may disable this account")}</span></label>
+  </div></div>;
+
+  const signInFlow = <div className="connect-flow">
+    <ol className="connect-steps">
+      <li className={!flow ? "current" : "done"}><span className="step-mark" aria-hidden="true">{flow ? <Icon name="check" size={14} /> : 1}</span><strong>{translateInterface("Start sign-in")}</strong><span>{translateInterface("Pointer asks the provider for a sign-in page.")}</span>
+        {!current && riskNotice}
+        {!flow && <button type="button" className="btn-primary" disabled={Boolean(busy) || signInUnavailable || antigravity && !riskAccepted} onClick={startSignIn}>{busy === "login" ? translateInterface("Starting sign-in…") : current ? translateInterface("Add another account") : translateInterface("Connect account")}</button>}</li>
+      <li className={flow ? "current" : ""}><span className="step-mark" aria-hidden="true">2</span><strong>{translateInterface("Approve with the provider")}</strong><span>{translateInterface("Open the page, sign in, and allow access.")}</span>
+        {flow && <div className="connect-step-body">
+          {flow.deviceCode && <><span className="help">{translateInterface("Enter this code on the provider's page:")}</span><strong className="device-code">{flow.deviceCode}</strong></>}
+          {webLink(flow.url) && <a className="btn btn-primary" href={webLink(flow.url)} target="_blank" rel="noreferrer"><Icon name="ext" size={16} />{translateInterface("Open sign-in page")}</a>}
+          {flow.instructions && <p className="help">{flow.instructions}</p>}
+        </div>}</li>
+      <li className={flow && !flow.deviceCode ? "current" : ""}><span className="step-mark" aria-hidden="true">3</span><strong>{flow?.deviceCode ? translateInterface("Pointer finishes by itself") : translateInterface("Paste what the provider shows")}</strong><span>{flow?.deviceCode ? translateInterface("This page updates once the provider confirms.") : translateInterface("After approving, copy the address or code you land on and paste it here.")}</span>
+        {flow && !flow.deviceCode && <form className="inline-form" onSubmit={event => { event.preventDefault(); void perform("code", async () => {
+          await api.post(`/api/connections/${auth === "forward" ? "codex-auth" : "oauth"}/login/code`, auth === "forward" ? { flowId: flow.flowId, code } : { provider, input: code }); setCode("");
+        }); }}><div className="field"><label htmlFor="signin-code">{translateInterface("Redirect URL or authorization code")}</label><input id="signin-code" value={code} onChange={event => setCode(event.target.value)} autoComplete="off" required /></div><button className="btn-primary" disabled={Boolean(busy)}>{translateInterface("Complete sign-in")}</button></form>}</li>
+    </ol>
+    {flow && <p role="status" className="help"><Icon name="pending" size={16} className="inline-icon" />{translateInterface("Finish signing in with the provider.")} <button type="button" className="btn-quiet btn-sm" disabled={Boolean(busy)} onClick={() => void perform("cancel", async () => {
+      await api.post(`/api/connections/${auth === "forward" ? "codex-auth" : "oauth"}/login/cancel`, auth === "forward" ? { flowId: flow.flowId } : { provider }); setFlow(null); setCode("");
+    })}>{translateInterface("Cancel sign-in")}</button></p>}
+    {signInUnavailable && <p className="help">{translateInterface("This provider's sign-in is not available through the installed engine's supported management interface.")}</p>}
+  </div>;
+
+  const endpointFirst = id === "custom" || auth === "local" || !preset?.baseUrl;
+  const endpointPart = preset && !current && <details className="disclosure" open={endpointFirst || undefined}>
+      <summary>{translateInterface("Endpoint")} <span className="muted mono">{endpoint}</span><Icon name="chevron" size={16} /></summary>
+      <div className="disclosure-body">
+        {preset.baseUrlChoices?.length ? <div className="field"><label htmlFor="endpoint-option">{translateInterface("Endpoint option")}</label><select id="endpoint-option" value={endpoint} onChange={event => setEndpoint(event.target.value)}><option value={endpoint}>{translateInterface("Current endpoint")}</option>{preset.baseUrlChoices.filter(row => row.baseUrl).map(row => <option key={row.id} value={row.baseUrl}>{row.label}</option>)}</select></div> : null}
+        <div className="field"><label htmlFor="endpoint-url">{translateInterface("Endpoint URL")}</label><input id="endpoint-url" type="url" value={endpoint} onChange={event => setEndpoint(event.target.value)} required placeholder="https://your-provider.example/v1" /></div>
+        {id === "custom" && <div className="field"><label htmlFor="endpoint-api">{translateInterface("Compatible API")}</label><select id="endpoint-api" value={adapter} onChange={event => setAdapter(event.target.value)}><option value="openai-chat">OpenAI Chat Completions</option><option value="openai-responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option></select></div>}
+        <label className="check"><input type="checkbox" checked={privateNetwork} onChange={event => setPrivateNetwork(event.target.checked)} /><span>{translateInterface("Allow an endpoint on a private network")}<small>{translateInterface("Needed for a model server in your home network.")}</small></span></label>
+        {id === "custom" && <label className="check"><input type="checkbox" checked={videoJobs} onChange={event => setVideoJobs(event.target.checked)} /><span>{translateInterface("This endpoint makes videos through the OpenAI Videos API (/v1/videos)")}</span></label>}
+      </div>
+    </details>;
+  const keyForm = preset && <form className={current ? "form-stack connect-form" : "panel form-stack connect-form"} id="connect" onSubmit={connectKey}>
+    {!current && <div className="panel-head"><div><h3>{translateInterface("Connect {provider}", {provider: preset.label})}</h3><p>{auth === "local" ? translateInterface("Check the address of your model server, then connect.") : translateInterface("Paste a key from the provider's website, then connect.")}</p></div></div>}
+    {id === "custom" && <div className="field"><label htmlFor="provider-name">{translateInterface("Provider name")}</label><input id="provider-name" value={name} onChange={event => setName(event.target.value)} pattern="[A-Za-z0-9._-]+" required /><span className="help">{translateInterface("Letters, numbers, dots, dashes and underscores. Apps see it in model names.")}</span></div>}
+    {endpointFirst && endpointPart}
+    <div className="field"><label htmlFor="provider-key">{keyOptional ? translateInterface("API key (if required)") : translateInterface("API key")}</label><input id="provider-key" type="password" autoComplete="off" value={key} onChange={event => setKey(event.target.value)} required={Boolean(current) || !keyOptional} />
+      <span className="help">{translateInterface("Stored by Pointer and never shown again.")} {webLink(preset.dashboardUrl) && <a href={webLink(preset.dashboardUrl)} target="_blank" rel="noreferrer">{translateInterface("Get a key from the provider")}</a>}</span></div>
+    {current && <div className="field"><label htmlFor="provider-key-label">{translateInterface("Key label (optional)")}</label><input id="provider-key-label" value={label} onChange={event => setLabel(event.target.value)} /><span className="help">{translateInterface("A name to tell keys apart, such as whose account it is.")}</span></div>}
+    {!endpointFirst && endpointPart}
+    <div className="form-actions"><button className="btn-primary" disabled={Boolean(busy)} type="submit">{busy === "save" ? translateInterface("Connecting…") : current ? translateInterface("Add API key") : translateInterface("Connect provider")}</button></div>
+  </form>;
+
+  return <div className="page provider-detail">
+    <PageHeader back={{ href: "/providers", label: translateInterface("Providers") }} title={preset?.label || id}
+      leading={preset && <IconAvatar iconKey={preset.id} name={preset.label} size={40} />}
+      meta={stateLabel ? <StateWord tone={connectionTone(stateLabel)}>{translateInterface(stateLabel)}</StateWord> : data && preset ? <StateWord icon="plug">{translateInterface("Not connected")}</StateWord> : undefined}
+      description={!data || !preset ? undefined : current ? translateInterface("{way}, {count} discovered models", {way: translateInterface(wayOf(preset)), count: allModels.length}) : undefined}
+      actions={current && <button type="button" disabled={Boolean(busy) || !data} onClick={() => void perform("refresh", refresh)}><Icon name="refresh" size={16} />{busy === "refresh" ? translateInterface("Refreshing models…") : translateInterface("Refresh models")}</button>} />
+    {error && <div className="notice danger" role="alert"><Icon name="fail" /><div>{error}{!data && <button type="button" className="btn-sm" onClick={() => void load().catch(() => setError(translateInterface("The request could not finish. Try again.")))}>{translateInterface("Retry loading provider")}</button>}</div></div>}
+    {notice && <div className="notice success" role="status"><Icon name="ok" /><div>{notice}</div></div>}
+    {current && fix && preset && <Banner title={stateLabel === "Sign-in required" ? translateInterface("Sign in again to use {provider}", {provider: preset.label}) : translateInterface("{provider} needs attention", {provider: preset.label})}
+      actions={<a className="btn btn-primary" href="#accounts">{translateInterface(fix)}</a>}>
+      <p>{translateInterface("Its models are unavailable to your apps until then. Requests use the next model in their group.")}</p>
+    </Banner>}
+    {!data ? !error && <div className="loading-skeleton"><FormSkeleton label={translateInterface("Loading provider accounts")} fields={2} /><FormSkeleton label={translateInterface("Loading provider settings")} /></div>
+      : !preset ? <EmptyState icon="plug" title={translateInterface("Provider not found")} actions={<Link className="btn btn-primary" href="/providers">{translateInterface("Open providers")}</Link>}><p>{translateInterface("Provider not found. Choose a provider or add a custom endpoint.")}</p></EmptyState>
+      : <>
+        {!current && !signIn && keyForm}
+        {(current || signIn) && <Section id="accounts" title={!current ? translateInterface("Connect {provider}", {provider: preset.label}) : signIn ? translateInterface("Accounts") : translateInterface("Keys")} description={!current ? translateInterface("Sign in with an account you already have. Your apps can then use its models.") : signIn ? translateInterface("Signed-in accounts Pointer may use for this provider. With more than one, Pointer moves to the next when one runs out of quota.") : translateInterface("Keys Pointer may use for this provider. With more than one, Pointer moves to the next when one runs out of quota.")}>
+          {current && riskNotice}
+          <ProviderAccounts provider={provider} auth={auth} configured={Boolean(current)} revision={revision} onChanged={refresh} onReauthenticate={account => {
+            if (antigravity && !riskAccepted) { setError(translateInterface("Read the warning about Google Antigravity and tick it before signing in.")); return; }
+            void perform("login", async () => {
+              setFlow(await api.post<Login>(`/api/connections/${auth === "forward" ? "codex-auth" : "oauth"}/login`, auth === "forward" ? { accountId: account.id, reauth: true } : { provider, accountId: account.id, reauth: true, addAccount: true, openBrowser: false, ...(antigravity ? { acknowledgeAntigravityRisk: true } : {}) }));
+            });
+          }} />
+          {current && !flow
+            ? <details className="disclosure add-another"><summary><Icon name="plus" size={16} />{signIn ? translateInterface("Add another account") : translateInterface("Add another key")}</summary>
+                <div className="disclosure-body">{signIn && <p className="help">{translateInterface("Sign in with a second account to share the load.")}</p>}{signIn ? signInFlow : keyForm}</div></details>
+            : signIn ? signInFlow : keyForm}
+        </Section>}
+        {current && <ProviderOperations name={provider} disabled={current.disabled === true} onChanged={refresh} />}
+        {current && <Section id="models" title={translateInterface("Models")} description={translateInterface("All discovered models are available to add to groups. Your apps can only use models in their assigned group.")} actions={<Link className="btn btn-quiet" href="/models">{translateInterface("Open model catalog")}</Link>}>
+          {allModels.length > 8 && <div className="search-input"><Icon name="search" /><label className="sr-only" htmlFor="provider-model-search">{translateInterface("Find a model")}</label><input id="provider-model-search" type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder={translateInterface("Find a model")} /></div>}
+          {models.length === 0 ? <EmptyState icon="box" title={current ? translateInterface("No models found") : translateInterface("No models yet")}><p>{current ? translateInterface("No models found. Refresh models or check this provider's account.") : translateInterface("Connect an account to discover its models.")}</p></EmptyState> :
+            <ul className="list model-rows">{models.map(row => <li key={row.namespaced}><div className="list-row no-lead"><span className="row-main"><strong>{modelLabel(row)}</strong><span className="row-sub mono">{row.id}</span></span></div></li>)}</ul>}
+        </Section>}
+        {current && <Section id="advanced" title={translateInterface("Advanced")} description={translateInterface("Per-model settings for this provider. Most households never need them.")}>
+          <div className="panels">
+            <ProviderSettings name={provider} models={allModels} onChanged={refresh} />
+            <ProviderModelControls key={provider} name={provider} models={allModels} onChanged={refresh} />
+          </div>
+        </Section>}
+      </>}
   </div>;
 }

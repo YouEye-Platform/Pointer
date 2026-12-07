@@ -1,3 +1,5 @@
+import type { ModelKind } from "./model-kind";
+
 export interface GroupSummary {
   id: string;
   name: string;
@@ -17,6 +19,8 @@ export interface GroupEntry {
   modelId: string;
   modelName: string;
   displayName?: string;
+  /** What the model makes; absent from an older server, which means chat. */
+  kind?: ModelKind;
   modelSlug: string | null;
   modelIconKey: string | null;
   creator: string | null;

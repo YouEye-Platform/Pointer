@@ -136,12 +136,12 @@ in encrypted core backup and restore; Pointer is quiesced with the other core
 services.
 
 The repository-owned `.youeye/build/pointer` entrypoint emits the headless
-`standalone.tar` consumed by YouEye-Infra. The archive contains the Bun server,
+`standalone.tar` consumed by the build platform. The archive contains the Bun server,
 migration runner, numbered SQL migrations, provider manifests, package
 metadata and a source-bound `release-manifest.json`; it contains no Web UI,
 credentials, or legal files not established by Pointer-owned repository context.
 
-For pre-release integration, YouEye-Infra's unsigned fast-development lane can
+For pre-release integration, the build platform's unsigned fast-development lane can
 build this exact manifest from a pushed Pointer commit and apply it to one
 exact-identity test VM. The deployment runs migrations from the candidate,
 atomically swaps `/opt/pointer`, preserves `/etc/youeye-pointer.env` and all

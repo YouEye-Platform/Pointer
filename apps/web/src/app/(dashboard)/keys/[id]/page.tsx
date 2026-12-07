@@ -7,6 +7,7 @@ import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { StatsResponse } from "@/lib/stats";
+import { Banner, Confidence, ConfirmDialog, EmptyState, Icon, PageHeader, Section, Stat, StateWord } from "@/components/ui";
 interface Key { id: string; name: string; keyPreview: string; instanceId: string; allowedModels: string[]; fallbackProviderId: string | null; lastUsed: string | null; requestCount: number; revoked: boolean; createdAt: string }
 interface Instance { id: string; name: string }
 export default function KeyDetailPage() {
@@ -15,10 +16,46 @@ export default function KeyDetailPage() {
   const { metric } = format;
 
   const id = decodeURIComponent(String(useParams().id)); const [key, setKey] = useState<Key | null>(null); const [instances, setInstances] = useState<Instance[]>([]); const [stats, setStats] = useState<StatsResponse | null>(null); const [allowlist, setAllowlist] = useState(""); const [error, setError] = useState("");
+  const [confirmRevoke, setConfirmRevoke] = useState(false); const [revokeBusy, setRevokeBusy] = useState(false);
   async function load() { try { const [detail, instanceRows, performance] = await Promise.all([api.get<Key>(`/api/keys/${id}`), api.get<Instance[]>("/api/instances"), api.get<StatsResponse>(`/api/stats/key/${id}?days=30`)]); setKey(detail); setInstances(instanceRows); setStats(performance); setAllowlist(detail.allowedModels.join("\n")); } catch (reason) { setError(translateInterface("Failed to load key")); } }
   useEffect(() => { load(); }, [id]);
   async function save() { if (!key) return; const allowedModels = allowlist.split(/\n|,/).map((value) => value.trim()).filter(Boolean); if (!allowedModels.length) return setError(translateInterface("At least one allowlist pattern is required.")); try { await api.put(`/api/keys/${id}`, { name: key.name, instanceId: key.instanceId, allowedModels, fallbackProviderId: key.fallbackProviderId || null }); await load(); } catch (reason) { setError(translateInterface("Save failed")); } }
-  async function revoke() { if (!confirm(translateInterface("Revoke this API key?"))) return; await api.del(`/api/keys/${id}`); await load(); }
-  if (!key) return error ? <div role="alert" className="notice danger">{error}</div> : <DetailSkeleton label={translateInterface("Loading key")} kind="key" />;
-  return <div><Link className="back-link" href={`/instances/${encodeURIComponent(key.instanceId)}`}>{translateInterface("Back to instance")}</Link><div className="spread page-head"><div><p className="eyebrow">{translateInterface("API key")}</p><h1>{key.name}</h1><span className="mono muted">{key.keyPreview}</span></div><span className={`badge ${key.revoked ? "danger" : "success"}`}>{key.revoked ? translateInterface("revoked") : translateInterface("active")}</span></div>{error && <div className="notice danger">{error}</div>}<div className="detail-grid"><section className="card stack"><h2>{translateInterface("Routing policy")}</h2><div className="field"><label htmlFor="key-name">{translateInterface("Name")}</label><input id="key-name" value={key.name} onChange={(event) => setKey({ ...key, name: event.target.value })} /></div><div className="field"><label htmlFor="key-instance">{translateInterface("Instance")}</label><select id="key-instance" value={key.instanceId} onChange={(event) => setKey({ ...key, instanceId: event.target.value })}>{instances.map((instance) => <option key={instance.id} value={instance.id}>{instance.name}</option>)}</select></div><div className="field"><label htmlFor="key-models">{translateInterface("Allowed model patterns")}</label><textarea id="key-models" rows={8} value={allowlist} onChange={(event) => setAllowlist(event.target.value)} /><small className="muted">{translateInterface("One exact ID or glob pattern per line. Use * for all models.")}</small></div><button className="btn-primary" disabled={key.revoked} onClick={save}>{translateInterface("Save policy")}</button><button className="btn-danger" disabled={key.revoked} onClick={revoke}>{translateInterface("Revoke key")}</button></section><section className="card"><h2>{translateInterface("Status and performance")}</h2><dl><div><dt>{translateInterface("Requests")}</dt><dd>{format.number(key.requestCount)}</dd></div><div><dt>{translateInterface("Last used")}</dt><dd>{key.lastUsed ? new Date(key.lastUsed).toLocaleString(translateInterface.locale) : translateInterface("Never")}</dd></div><div><dt>{translateInterface("30-day samples")}</dt><dd>{format.number(stats?.sample.requests ?? 0)} ({translateInterface(stats?.sample.confidence ?? "low")})</dd></div><div><dt>{translateInterface("Latency p50")}</dt><dd>{metric(stats?.latency.p50 ?? null, " ms")}</dd></div><div><dt>{translateInterface("Throughput")}</dt><dd>{metric(stats?.throughput.avg ?? null, " t/s")}</dd></div></dl></section></div></div>;
+  async function revoke() { setRevokeBusy(true); try { await api.del(`/api/keys/${id}`); setConfirmRevoke(false); await load(); } catch (reason) { setConfirmRevoke(false); setError(translateInterface("Revoke failed")); } finally { setRevokeBusy(false); } }
+  if (!key) return error ? <div className="page"><PageHeader back={{ href: "/instances", label: translateInterface("Instances and keys") }} title={translateInterface("API key")} /><EmptyState icon="key" title={error} actions={<button onClick={() => { setError(""); void load(); }}>{translateInterface("Retry")}</button>} /></div> : <DetailSkeleton label={translateInterface("Loading key")} kind="key" />;
+  const instance = instances.find((row) => row.id === key.instanceId);
+  return <div className="page">
+    <PageHeader back={{ href: `/instances/${encodeURIComponent(key.instanceId)}`, label: translateInterface("Back to instance") }}
+      leading={<span className="lead-icon" data-tone={key.revoked ? undefined : "primary"}><Icon name="key" /></span>}
+      title={key.name}
+      meta={<span className="page-meta">{key.revoked ? <StateWord tone="danger">{translateInterface("Revoked")}</StateWord> : <StateWord tone="success">{translateInterface("Active")}</StateWord>}<code className="muted">{key.keyPreview}</code>{instance && <span className="muted">{translateInterface("Instance: {name}", {name: instance.name})}</span>}</span>} />
+    {error && <div className="notice danger" role="alert"><Icon name="fail" /><div>{error}</div></div>}
+    {key.revoked && <Banner tone="danger" title={translateInterface("This key is revoked")}><p>{translateInterface("Requests with it are refused. Its history stays for your records. Make a new key on the instance if the app still needs one.")}</p></Banner>}
+
+    <Section title={translateInterface("Status and performance")}>
+      <div className="stats compact" role="group" aria-label={translateInterface("Status and performance")}>
+        <Stat label={translateInterface("Requests")} value={format.number(key.requestCount)} />
+        <Stat label={translateInterface("Last used")} value={key.lastUsed ? new Date(key.lastUsed).toLocaleDateString(translateInterface.locale) : translateInterface("Never")} note={key.lastUsed ? new Date(key.lastUsed).toLocaleTimeString(translateInterface.locale, { hour: "2-digit", minute: "2-digit" }) : undefined} />
+        <Stat label={translateInterface("30-day samples")} value={format.number(stats?.sample.requests ?? 0)} note={<Confidence level={stats?.sample.confidence ?? "low"} />} />
+        <Stat label={translateInterface("Latency p50")} value={metric(stats?.latency.p50 ?? null, " ms")} />
+        <Stat label={translateInterface("Throughput")} value={metric(stats?.throughput.avg ?? null, " t/s")} />
+      </div>
+    </Section>
+
+    <Section title={translateInterface("Routing policy")} description={translateInterface("Which instance the key belongs to and which models it may ask for.")}>
+      <form className="form-stack key-policy" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+        <div className="form-grid">
+          <div className="field"><label htmlFor="key-name">{translateInterface("Name")}</label><input id="key-name" value={key.name} disabled={key.revoked} onChange={(event) => setKey({ ...key, name: event.target.value })} /></div>
+          <div className="field"><label htmlFor="key-instance">{translateInterface("Instance")}</label><select id="key-instance" value={key.instanceId} disabled={key.revoked} onChange={(event) => setKey({ ...key, instanceId: event.target.value })}>{instances.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}</select></div>
+        </div>
+        <div className="field"><label htmlFor="key-models">{translateInterface("Allowed model patterns")}</label><textarea id="key-models" rows={5} value={allowlist} disabled={key.revoked} onChange={(event) => setAllowlist(event.target.value)} /><span className="help">{translateInterface("One exact ID or glob pattern per line. Use * for all models.")}</span></div>
+        <div className="form-actions"><button className="btn-primary" disabled={key.revoked}>{translateInterface("Save policy")}</button></div>
+      </form>
+    </Section>
+
+    {!key.revoked && <Section title={translateInterface("Revoke key")} description={translateInterface("Stop this key for good, for example if it was shared by mistake. The app needs a new key afterwards.")}
+      actions={<button className="btn-danger" onClick={() => setConfirmRevoke(true)}>{translateInterface("Revoke key")}</button>} />}
+    {confirmRevoke && <ConfirmDialog title={translateInterface("Revoke {name}?", {name: key.name})} confirmLabel={translateInterface("Revoke key")} busy={revokeBusy} busyLabel={translateInterface("Revoking…")} onCancel={() => setConfirmRevoke(false)} onConfirm={() => void revoke()}>
+      <p>{translateInterface("This key for {instance} will stop accepting requests immediately. Existing request history is kept.", {instance: instance?.name ?? key.instanceId})}</p>
+    </ConfirmDialog>}
+  </div>;
 }

@@ -1,6 +1,6 @@
 # Gateway V1 Compatibility
 
-This document defines the active pre-release gateway contract. All public proxy routes and internal engine labels remain V1.
+This document defines the active gateway contract. Apps and clients on installed boxes call it, so it changes only compatibly within V1. All public proxy routes and internal engine labels remain V1.
 
 ## Public formats
 
@@ -15,7 +15,10 @@ The `model` field is normally a display name returned by the caller's `GET /v1/m
 accepts the instance group's hidden positional aliases (`big`/`opus`/`default`,
 `medium`/`sonnet`/`secondary`, and `small`/`haiku`/`utility`) without advertising them. Resolution is
 case-insensitive, instance-scoped, and constrained by the API-key allowlist. Provider raw IDs are
-internal route data.
+internal route data. These formats take chat models only: the aliases resolve to chat models, and an
+image, speech, video or text-to-speech model is refused with `400 model_kind_mismatch`. `GET /v1/models` adds each
+model's `kind`, a new field; existing fields are unchanged. The image, transcription and video routes
+relay OpenAI's own wire formats and are not translated (see the [API reference](./api.md)).
 
 ## Support states
 
