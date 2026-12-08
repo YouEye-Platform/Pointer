@@ -3,9 +3,9 @@ import { usePointerTranslations } from "@/lib/i18n";
 
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError } from "@/lib/api";
+import { api } from "@/lib/api";
 import type { CatalogModel } from "@/lib/catalog";
-import type { GroupDetail, GroupEntry, GroupSummary } from "@/lib/groups";
+import type { GroupDetail, GroupSummary } from "@/lib/groups";
 import { useProviderLabel } from "@/lib/provider-names";
 
 export function ModelGroupStar({
@@ -100,7 +100,7 @@ export function ModelGroupStar({
       setRouteChoice(existing?.providerModelKey && existing.providerAccountId
         ? `${existing.providerModelKey}\u0000${existing.providerAccountId}`
         : (availableRoutes.length === 1 ? availableRoutes[0].value : ""));
-    } catch (reason) {
+    } catch {
       setError(translateInterface("Failed to load group"));
     } finally {
       setGroupLoading(false);
@@ -129,7 +129,7 @@ export function ModelGroupStar({
       }
       await onChanged();
       close();
-    } catch (reason) {
+    } catch {
       setError(translateInterface("Failed to update group"));
     } finally {
       setBusy(false);
@@ -144,7 +144,7 @@ export function ModelGroupStar({
       await api.del(`/api/groups/${encodeURIComponent(groupId)}/entries/${encodeURIComponent(membership.id)}`);
       await onChanged();
       close();
-    } catch (reason) {
+    } catch {
       setError(translateInterface("Failed to remove model"));
     } finally {
       setBusy(false);

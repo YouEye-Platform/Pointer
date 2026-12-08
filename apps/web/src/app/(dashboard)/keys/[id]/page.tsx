@@ -2,10 +2,9 @@
 import { DetailSkeleton } from "@/components/LoadingSkeleton";
 import { usePointerTranslations, usePointerFormats } from "@/lib/i18n";
 
-import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
-import { api, ApiError } from "@/lib/api";
+import { api } from "@/lib/api";
 import type { StatsResponse } from "@/lib/stats";
 import { Banner, Confidence, ConfirmDialog, EmptyState, Icon, PageHeader, Section, Stat, StateWord } from "@/components/ui";
 interface Key { id: string; name: string; keyPreview: string; instanceId: string; allowedModels: string[]; fallbackProviderId: string | null; lastUsed: string | null; requestCount: number; revoked: boolean; createdAt: string }
@@ -17,10 +16,10 @@ export default function KeyDetailPage() {
 
   const id = decodeURIComponent(String(useParams().id)); const [key, setKey] = useState<Key | null>(null); const [instances, setInstances] = useState<Instance[]>([]); const [stats, setStats] = useState<StatsResponse | null>(null); const [allowlist, setAllowlist] = useState(""); const [error, setError] = useState("");
   const [confirmRevoke, setConfirmRevoke] = useState(false); const [revokeBusy, setRevokeBusy] = useState(false);
-  async function load() { try { const [detail, instanceRows, performance] = await Promise.all([api.get<Key>(`/api/keys/${id}`), api.get<Instance[]>("/api/instances"), api.get<StatsResponse>(`/api/stats/key/${id}?days=30`)]); setKey(detail); setInstances(instanceRows); setStats(performance); setAllowlist(detail.allowedModels.join("\n")); } catch (reason) { setError(translateInterface("Failed to load key")); } }
+  async function load() { try { const [detail, instanceRows, performance] = await Promise.all([api.get<Key>(`/api/keys/${id}`), api.get<Instance[]>("/api/instances"), api.get<StatsResponse>(`/api/stats/key/${id}?days=30`)]); setKey(detail); setInstances(instanceRows); setStats(performance); setAllowlist(detail.allowedModels.join("\n")); } catch { setError(translateInterface("Failed to load key")); } }
   useEffect(() => { load(); }, [id]);
-  async function save() { if (!key) return; const allowedModels = allowlist.split(/\n|,/).map((value) => value.trim()).filter(Boolean); if (!allowedModels.length) return setError(translateInterface("At least one allowlist pattern is required.")); try { await api.put(`/api/keys/${id}`, { name: key.name, instanceId: key.instanceId, allowedModels, fallbackProviderId: key.fallbackProviderId || null }); await load(); } catch (reason) { setError(translateInterface("Save failed")); } }
-  async function revoke() { setRevokeBusy(true); try { await api.del(`/api/keys/${id}`); setConfirmRevoke(false); await load(); } catch (reason) { setConfirmRevoke(false); setError(translateInterface("Revoke failed")); } finally { setRevokeBusy(false); } }
+  async function save() { if (!key) return; const allowedModels = allowlist.split(/\n|,/).map((value) => value.trim()).filter(Boolean); if (!allowedModels.length) return setError(translateInterface("At least one allowlist pattern is required.")); try { await api.put(`/api/keys/${id}`, { name: key.name, instanceId: key.instanceId, allowedModels, fallbackProviderId: key.fallbackProviderId || null }); await load(); } catch { setError(translateInterface("Save failed")); } }
+  async function revoke() { setRevokeBusy(true); try { await api.del(`/api/keys/${id}`); setConfirmRevoke(false); await load(); } catch { setConfirmRevoke(false); setError(translateInterface("Revoke failed")); } finally { setRevokeBusy(false); } }
   if (!key) return error ? <div className="page"><PageHeader back={{ href: "/instances", label: translateInterface("Instances and keys") }} title={translateInterface("API key")} /><EmptyState icon="key" title={error} actions={<button onClick={() => { setError(""); void load(); }}>{translateInterface("Retry")}</button>} /></div> : <DetailSkeleton label={translateInterface("Loading key")} kind="key" />;
   const instance = instances.find((row) => row.id === key.instanceId);
   return <div className="page">

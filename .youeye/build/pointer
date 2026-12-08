@@ -53,6 +53,7 @@ cd "$source_dir"
 pnpm install --frozen-lockfile --offline --package-import-method=copy --store-dir "$YOUEYE_PNPM_STORE_DIR"
 pnpm public-source:check
 pnpm typecheck
+pnpm lint
 pnpm contracts:check
 pnpm test:unit
 bun build apps/server/src/index.ts --target=bun --external=@pointer/engine --define "process.env.YOUEYE_LINE=\"$YOUEYE_LINE\"" --define "process.env.YOUEYE_SOURCE_TREE=\"$YOUEYE_SOURCE_TREE\"" --outfile="$stage/server.js"

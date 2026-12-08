@@ -36,6 +36,13 @@ export function providerLabelFrom(presets: Array<Pick<Preset, "id" | "label" | "
   return preset ? providerDisplayName(preset) : KNOWN_NAMES[name] ?? name;
 }
 
+/** Whether a provider's engine name is one people know by a name (a preset or a known sign-in provider),
+ *  rather than an endpoint the owner added and named. */
+export function knownProvider(presets: Array<Pick<Preset, "id" | "oauthProvider">>, name: string) {
+  if (name.startsWith("custom-")) return false;
+  return presets.some(row => (row.oauthProvider || row.id) === name || row.id === name) || Object.hasOwn(KNOWN_NAMES, name);
+}
+
 export async function inventory(): Promise<Inventory> {
   const [providers, choices, oauth, models] = await Promise.all([
     api.get<Provider[]>("/api/connections/providers"),

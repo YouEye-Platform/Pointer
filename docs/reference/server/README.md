@@ -7,10 +7,9 @@ Pointer server is not an agent host and does not run local models. It does not o
 ## Contract
 
 The product has one public contract generation: V1. The YouEye-native integration begins with package version `0.2.0`.
-Since 2026-11-22 installed YouEye boxes run Pointer for real and must keep updating, so V1 changes only
-compatibly: persisted data and anything read by a component that does not ship in the same Pointer release (the
-YouEye Control Panel, apps and clients calling the gateway, backups) never change meaning in place, and no V2 is
-added to get around that. A change that needs a break goes to the owner first, with alternatives.
+Installed YouEye boxes run Pointer and keep updating, so V1 changes only compatibly: persisted data and anything
+read by a component that does not ship in the same Pointer release (the YouEye Control Panel, apps and clients
+calling the gateway, backups) never change meaning in place, and no V2 is added to get around that.
 
 - Proxy routes include the OpenAI/Anthropic `/v1` surface and the Gemini CLI-compatible Google
   `/v1beta/models/*` GenerateContent surface.
@@ -88,17 +87,7 @@ Pointer server runs on `http://localhost:4000` by default. Use `curl http://loca
 - [configuration.md](./configuration.md): environment variables.
 - [subscription-providers.md](./subscription-providers.md): generic OAuth device authorization,
   refreshable credentials, Grok adapter, policy gate, and acceptance.
-- [deployment.md](./deployment.md): immutable artifact deployment and rollback.
-- [deployments/2026-07-29-provider-model-discovery.md](./deployments/2026-07-29-provider-model-discovery.md):
-  complete metadata-only discovery implementation, immutable production release, rollback, and
-  live Fireworks/Kimi K3 API and browser acceptance.
-- [deployments/2026-07-28-grok-vision.md](./deployments/2026-07-28-grok-vision.md):
-  Grok 4.5 capability fallback, deployment, and live public-gateway image acceptance.
-- [deployments/2026-07-28-grok-subscription-auth.md](./deployments/2026-07-28-grok-subscription-auth.md):
-  paired Grok subscription authentication release, migrations, rollback, owner authorization, and
-  live multi-protocol E2E evidence.
-- [deployments/2026-07-28-dynamic-benchmarks.md](./deployments/2026-07-28-dynamic-benchmarks.md): paired benchmark production release, migration, rollback, and E2E evidence.
-- [deployments/2026-07-20-v1-consolidation.md](./deployments/2026-07-20-v1-consolidation.md): production release and acceptance evidence.
-- [deployments/2026-07-21-codex-provider-healthcheck.md](./deployments/2026-07-21-codex-provider-healthcheck.md): Codex account-catalog health-check release and acceptance evidence.
+- [Deployment](../../deployment.md): immutable artifact deployment and rollback.
+
 - [cli.md](./cli.md): administration CLI.
-- [program-baseline.md](./program-baseline.md): repository boundaries and product baseline.
+- [Imported source baseline](../../migration/source-baseline.md): how the repository started.

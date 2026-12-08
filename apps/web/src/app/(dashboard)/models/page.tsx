@@ -69,7 +69,7 @@ export default function ModelsPage() {
       const failed = result.results.filter(row => row.status === "error").map(row => row.sourceId);
       setRefreshNotice(failed.length ? translateInterface("Refreshed available evidence. Sources unavailable: {sources}. Previous evidence is retained.", {sources: failed.join(", ")}) : translateInterface("Model metadata and benchmark evidence refreshed."));
       setRefreshVersion(value => value + 1);
-    } catch (reason) { setRefreshNotice(translateInterface("Evidence refresh failed.")); }
+    } catch { setRefreshNotice(translateInterface("Evidence refresh failed.")); }
     finally { setRefreshing(false); }
   }
 
@@ -125,7 +125,7 @@ export default function ModelsPage() {
           benchmarkSelectionInitialized.current = true;
         }
       }
-    }).catch((reason) => {
+    }).catch(() => {
       if (!cancelled) setError(translateInterface("Failed to load models"));
     }).finally(() => {
       if (!cancelled) setLoading(false);

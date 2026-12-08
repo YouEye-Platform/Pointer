@@ -194,25 +194,84 @@ export type ModelIndexInput = {
   providerId: string;
   providerAccountId?: string | null;
   entry: ModelEntry;
+  /** Set for an instance's direct models (its account's or provider's name). Their names are checked when this
+   *  release writes them, but an older release on the same database, or a group entry added later, can still give
+   *  one a name that is taken: it is then offered as "<name> (<label>)", or left out with a log line, and the
+   *  instance's other models keep routing. A group entry's clash still fails closed (groups check their names). */
+  clashLabel?: string | null;
 };
 
 function modelRouteIdentity(modelId: string, providerId: string, providerAccountId?: string | null): string {
   return `${providerId}\u0000${providerAccountId ?? ""}\u0000${modelId}`;
 }
 
-function uniqueAdvertisedName(
-  input: ModelIndexInput,
-  usedNames: Set<string>,
-): string {
+type NamedRoute = { modelId: string; providerId: string; providerAccountId?: string | null; alias: string | null };
+
+/** The name a direct instance model is offered under before it is made unique: its alias, else the catalogue's
+ *  name for a typed-in model; `provider/model` for a model switched on from a provider's list. */
+function directModelDisplayName(row: NamedRoute & { source: string | null }, catalog: Map<string, CatalogRow>) {
+  return row.source === "provider" ? `${row.providerId}/${row.modelId}` : row.alias || resolveDisplayName(row.modelId, catalog);
+}
+
+/** Group entries first, then typed-in direct models, then provider-switched ones; a route offered once already
+ *  (the same model, provider and account) is not offered again. Resolution and the instance routes' name check
+ *  both read the instance through this. */
+function instancePublicRoutes<G extends NamedRoute, M extends NamedRoute & { source: string | null }>(
+  groupEntries: G[],
+  instanceModels: M[],
+  catalog: Map<string, CatalogRow>,
+) {
+  const seen = new Set<string>();
+  const routes: Array<{ displayName: string } & ({ kind: "group"; row: G } | { kind: "direct"; row: M })> = [];
+  const offer = (row: NamedRoute) => {
+    const key = modelRouteIdentity(row.modelId, row.providerId, row.providerAccountId);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  };
+  for (const row of groupEntries) if (offer(row)) routes.push({ kind: "group", row, displayName: row.alias || resolveDisplayName(row.modelId, catalog) });
+  for (const source of ["custom", "provider"] as const) {
+    for (const row of instanceModels) {
+      if ((row.source === "provider") !== (source === "provider") || !offer(row)) continue;
+      routes.push({ kind: "direct", row, displayName: directModelDisplayName(row, catalog) });
+    }
+  }
+  return routes;
+}
+
+function publicNameKey(displayName: string, modelId: string) {
+  return normalizeModelLookupKey(normalizeManualModelAlias(displayName) || modelId);
+}
+
+const loggedNameClashes = new Set<string>();
+
+type NameInput = Omit<ModelIndexInput, "entry">;
+
+/** The name a route is offered under given the names before it, or why it has none: a group entry's clash fails
+ *  closed; a direct model's is labelled or left out (see `clashLabel`). */
+function offeredName(input: NameInput, usedNames: Set<string>): { name: string } | { leftOut: string } {
   const base = normalizeManualModelAlias(input.displayName) || input.modelId;
   const baseKey = normalizeModelLookupKey(base);
-  if (RESERVED_MODEL_ALIASES.has(baseKey)) {
-    throw new Error(`Public model name is reserved for positional routing: ${base}`);
-  }
-  if (usedNames.has(baseKey)) {
+  const free = (key: string) => !usedNames.has(key) && !RESERVED_MODEL_ALIASES.has(key);
+  if (free(baseKey)) return { name: base };
+  if (input.clashLabel === undefined) {
+    if (RESERVED_MODEL_ALIASES.has(baseKey)) throw new Error(`Public model name is reserved for positional routing: ${base}`);
     throw new Error(`Duplicate public model name: ${base}`);
   }
-  return base;
+  const labelled = input.clashLabel ? normalizeManualModelAlias(`${base} (${input.clashLabel})`) : null;
+  if (labelled && free(normalizeModelLookupKey(labelled))) return { name: labelled };
+  return { leftOut: base };
+}
+
+function uniqueAdvertisedName(input: ModelIndexInput, usedNames: Set<string>): string | null {
+  const offered = offeredName(input, usedNames);
+  if ("name" in offered) return offered.name;
+  const clash = `${input.providerId}/${input.providerAccountId ?? ""}/${input.modelId}: ${offered.leftOut}`;
+  if (!loggedNameClashes.has(clash)) {
+    loggedNameClashes.add(clash);
+    console.warn(`[model-resolution] left out a direct instance model whose public name is taken: ${clash}`);
+  }
+  return null;
 }
 
 export function buildModelIndex(
@@ -226,6 +285,7 @@ export function buildModelIndex(
 
   for (const input of advertisedInputs) {
     const displayName = uniqueAdvertisedName(input, usedNames);
+    if (displayName === null) continue;
     const key = normalizeModelLookupKey(displayName);
     const entry = { ...input.entry, displayName };
     usedNames.add(key);
@@ -284,6 +344,32 @@ async function getCatalogCache(): Promise<Map<string, CatalogRow>> {
   return map;
 }
 
+/**
+ * What tells two copies of one model apart in their names, for the given routes: the account's name as the accounts
+ * list shows it (its nickname, else the provider's name and the end of its id), or the provider's name for a model
+ * without an account. The instance routes name a second copy with it, and resolution names a clashing one the same way.
+ */
+export async function loadRouteLabels(routes: Array<{ providerId: string; providerAccountId?: string | null }>) {
+  const providerIds = [...new Set(routes.map(route => route.providerId))];
+  const accountIds = [...new Set(routes.map(route => route.providerAccountId).filter((id): id is string => Boolean(id)))];
+  const [providers, accounts] = await Promise.all([
+    providerIds.length
+      ? db.select({ id: schema.providers.id, name: schema.providers.name }).from(schema.providers).where(inArray(schema.providers.id, providerIds))
+      : [],
+    accountIds.length
+      ? db.select({ id: schema.providerAccounts.id, nickname: schema.providerAccounts.nickname }).from(schema.providerAccounts)
+        .where(inArray(schema.providerAccounts.id, accountIds))
+      : [],
+  ]);
+  const providerNames = new Map(providers.map(row => [row.id, row.name]));
+  const nicknames = new Map(accounts.map(row => [row.id, row.nickname]));
+  return (providerId: string, providerAccountId?: string | null) => {
+    const providerName = providerNames.get(providerId) ?? providerId;
+    if (!providerAccountId) return providerName;
+    return nicknames.get(providerAccountId) || `${providerName} · ${providerAccountId.slice(-6)}`;
+  };
+}
+
 // ── Instance Lookup Builder ───────────────────────────────────
 
 export async function buildInstanceModelIndex(instanceId: string): Promise<InstanceModelIndex> {
@@ -339,10 +425,9 @@ export async function buildInstanceModelIndex(instanceId: string): Promise<Insta
         priority: schema.instanceModels.priority,
       })
       .from(schema.instanceModels)
-      .where(and(eq(schema.instanceModels.instanceId, instanceId), eq(schema.instanceModels.enabled, true)));
-
-  const customModels = allInstanceModels.filter((m) => m.source !== "provider");
-  const providerToggled = allInstanceModels.filter((m) => m.source === "provider");
+      .where(and(eq(schema.instanceModels.instanceId, instanceId), eq(schema.instanceModels.enabled, true)))
+      // A stable order, so a clashing copy keeps the same label from one build of the index to the next.
+      .orderBy(asc(schema.instanceModels.id));
 
   // Collect all provider IDs for batch query
   const allProviderIds = new Set<string>();
@@ -445,52 +530,19 @@ export async function buildInstanceModelIndex(instanceId: string): Promise<Insta
   }
 
   // 5. Build advertised entries independently from accepted routing aliases.
-  const addedModels = new Set<string>(); // exact provider/account/model route for dedup
-
   const pending: ModelIndexInput[] = [];
+  const labelOf = await loadRouteLabels(allInstanceModels);
 
-  // Group entries (highest priority)
-  for (const e of groupEntries) {
-    const key = modelRouteIdentity(e.modelId, e.providerId, e.providerAccountId);
-    if (addedModels.has(key)) continue;
-    addedModels.add(key);
-    const name = e.alias || resolveDisplayName(e.modelId, catalog);
+  // Group entries (highest priority), then typed-in direct models, then provider-switched ones (`provider/model`).
+  for (const route of instancePublicRoutes(groupEntries, allInstanceModels, catalog)) {
+    const e = route.row;
     pending.push({
-      displayName: name,
+      displayName: route.displayName,
       modelId: e.modelId,
       providerId: e.providerId,
       providerAccountId: e.providerAccountId,
-      entry: buildEntry(name, e.modelId, e.providerId, e.providerModelKey, e.providerAccountId),
-    });
-  }
-
-  // Custom instance models (skipped if same modelId:providerId already from group)
-  for (const e of customModels) {
-    const key = modelRouteIdentity(e.modelId, e.providerId, e.providerAccountId);
-    if (addedModels.has(key)) continue;
-    addedModels.add(key);
-    const name = e.alias || resolveDisplayName(e.modelId, catalog);
-    pending.push({
-      displayName: name,
-      modelId: e.modelId,
-      providerId: e.providerId,
-      providerAccountId: e.providerAccountId,
-      entry: buildEntry(name, e.modelId, e.providerId, null, e.providerAccountId),
-    });
-  }
-
-  // Provider-toggled models (format: providerId/modelId)
-  for (const e of providerToggled) {
-    const key = modelRouteIdentity(e.modelId, e.providerId, e.providerAccountId);
-    if (addedModels.has(key)) continue;
-    addedModels.add(key);
-    const name = `${e.providerId}/${e.modelId}`;
-    pending.push({
-      displayName: name,
-      modelId: e.modelId,
-      providerId: e.providerId,
-      providerAccountId: e.providerAccountId,
-      entry: buildEntry(name, e.modelId, e.providerId, null, e.providerAccountId),
+      entry: buildEntry(route.displayName, e.modelId, e.providerId, route.kind === "group" ? route.row.providerModelKey : null, e.providerAccountId),
+      ...(route.kind === "direct" ? { clashLabel: labelOf(e.providerId, e.providerAccountId) } : {}),
     });
   }
 
@@ -534,6 +586,87 @@ async function getInstanceModelIndex(instanceId: string): Promise<InstanceModelI
     cached = instanceLookupCache.get(instanceId);
   }
   return cached?.index ?? null;
+}
+
+// ── Direct model names ────────────────────────────────────────
+
+export type DirectModelCandidate = {
+  /** An existing row whose alias changes; it is left out of the names it is checked against. */
+  id?: string;
+  modelId: string;
+  providerId: string;
+  providerAccountId: string | null;
+  alias: string | null;
+  source: "custom" | "provider";
+};
+
+/**
+ * The alias a direct model of a local instance can be stored with so that its public name is the instance's only
+ * one: resolution would otherwise offer it under a label of its own, or leave it out. Group entries, routing rules
+ * and the instance's other direct models count, switched off or not, so switching one on later cannot clash either.
+ * A typed-in model without an alias whose name is taken is offered as "<name> (<label>)" (the account's or
+ * provider's name); otherwise a taken name gives `null`. A route the group already offers is never offered twice, so
+ * it needs no name of its own, unless another copy of the model from that provider has none either.
+ */
+export async function directModelAlias(
+  instanceId: string,
+  candidate: DirectModelCandidate,
+  label: string | null,
+): Promise<{ alias: string | null } | null> {
+  const catalog = await getCatalogCache();
+  const [inst] = await db.select({ modelGroupId: schema.instances.modelGroupId })
+    .from(schema.instances).where(eq(schema.instances.id, instanceId)).limit(1);
+  const [groupEntries, group, instanceModels] = await Promise.all([
+    inst?.modelGroupId
+      ? db.select({ modelId: schema.modelGroupEntries.modelId, providerId: schema.modelGroupEntries.providerId,
+        providerAccountId: schema.modelGroupEntries.providerAccountId, alias: schema.modelGroupEntries.alias })
+        .from(schema.modelGroupEntries).where(eq(schema.modelGroupEntries.groupId, inst.modelGroupId))
+        .orderBy(asc(schema.modelGroupEntries.position), asc(schema.modelGroupEntries.createdAt), asc(schema.modelGroupEntries.id))
+      : [],
+    inst?.modelGroupId
+      ? db.select({ routingCombos: schema.modelGroups.routingCombos }).from(schema.modelGroups)
+        .where(eq(schema.modelGroups.id, inst.modelGroupId)).limit(1).then(rows => rows[0])
+      : undefined,
+    db.select({ id: schema.instanceModels.id, modelId: schema.instanceModels.modelId, providerId: schema.instanceModels.providerId,
+      providerAccountId: schema.instanceModels.providerAccountId, alias: schema.instanceModels.alias, source: schema.instanceModels.source })
+      .from(schema.instanceModels).where(eq(schema.instanceModels.instanceId, instanceId)).orderBy(asc(schema.instanceModels.id)),
+  ]);
+
+  const candidateRoute = modelRouteIdentity(candidate.modelId, candidate.providerId, candidate.providerAccountId);
+  // Of the copies of one model from one provider and source, only one goes without an alias
+  // (idx_instance_models_unnamed_route), even a copy the group offers already.
+  const unnamedSibling = !candidate.alias && instanceModels.some(row => row.id !== candidate.id && !row.alias
+    && row.modelId === candidate.modelId && row.providerId === candidate.providerId
+    && (row.source === "provider") === (candidate.source === "provider"));
+  if (!unnamedSibling && groupEntries.some(entry => modelRouteIdentity(entry.modelId, entry.providerId, entry.providerAccountId) === candidateRoute)) {
+    return { alias: candidate.alias };
+  }
+  // The names as resolution offers them: a copy an older release stored under a taken name counts with its label.
+  const others = instanceModels.filter(row => row.id !== candidate.id);
+  const labelOf = await loadRouteLabels(others);
+  const taken = new Set<string>();
+  for (const route of instancePublicRoutes(groupEntries, others, catalog)) {
+    const offered = route.kind === "group"
+      ? { name: route.displayName }
+      : offeredName({ ...route.row, displayName: route.displayName, clashLabel: labelOf(route.row.providerId, route.row.providerAccountId) }, taken);
+    if ("name" in offered) taken.add(publicNameKey(offered.name, route.row.modelId));
+  }
+  const rules = groupComboSchema.array().safeParse(group?.routingCombos ?? []);
+  if (rules.success) for (const rule of rules.data) taken.add(normalizeModelLookupKey(rule.name));
+  const free = (displayName: string) => {
+    const key = publicNameKey(displayName, candidate.modelId);
+    return !taken.has(key) && !RESERVED_MODEL_ALIASES.has(key);
+  };
+
+  const name = directModelDisplayName(candidate, catalog);
+  // An unnamed copy the group offers already is hidden from the names above, but it holds its name all the same.
+  if (unnamedSibling) taken.add(publicNameKey(name, candidate.modelId));
+  if (free(name)) return { alias: candidate.alias };
+  if (candidate.source === "custom" && !candidate.alias && label) {
+    const labelled = normalizeManualModelAlias(`${name} (${label})`);
+    if (labelled && labelled.length <= 200 && free(labelled)) return { alias: labelled };
+  }
+  return null;
 }
 
 // ── Model Resolution (Display Name Lookup) ────────────────────

@@ -28,5 +28,7 @@ export default function Link({ href, onClick, ...props }: Omit<AnchorHTMLAttribu
   return <a {...props} href={href} onClick={click} />;
 }
 export function Image({ src, unoptimized: _unoptimized, ...props }: ImgHTMLAttributes<HTMLImageElement> & { unoptimized?: boolean }) {
+  // This is next/image for the embedded build, so a plain <img>; callers pass alt through props.
+  // eslint-disable-next-line @next/next/no-img-element, jsx-a11y/alt-text
   return <img {...props} src={typeof src === "string" ? assetPath(src) : undefined} />;
 }

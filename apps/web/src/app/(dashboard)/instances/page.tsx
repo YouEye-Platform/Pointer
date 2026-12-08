@@ -3,7 +3,7 @@ import { TableSkeleton } from "@/components/LoadingSkeleton";
 import { usePointerTranslations } from "@/lib/i18n";
 
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError } from "@/lib/api";
+import { api } from "@/lib/api";
 import { Modal } from "@/components/Modal";
 import { ConfirmDialog, EmptyState, Icon, PageHeader, StateWord } from "@/components/ui";
 import Link from "next/link";
@@ -37,7 +37,7 @@ export default function InstancesPage() {
       const [i, g] = await Promise.all([api.get<Instance[]>("/api/instances"), api.get<Group[]>("/api/groups")]);
       setInstances(i);
       setGroups(g);
-    } catch (err) {
+    } catch {
       setError(translateInterface("Failed to load"));
     } finally {
       setLoading(false);
@@ -55,7 +55,7 @@ export default function InstancesPage() {
       await api.del(`/api/instances/${encodeURIComponent(id)}`);
       setRemoving(null);
       await load();
-    } catch (err) {
+    } catch {
       setError(translateInterface("Delete failed"));
     } finally { setDeleting(false); }
   }
@@ -70,7 +70,7 @@ export default function InstancesPage() {
       {error && <div className="notice danger" role="alert"><Icon name="fail" /><div><span>{error}</span>{!loading && <button className="btn-sm" onClick={load}>{translateInterface("Retry")}</button>}</div></div>}
 
       {loading ? (
-        <TableSkeleton label={translateInterface("Loading instances")} bare columns={[translateInterface("Instance"), translateInterface("ID"), translateInterface("Model group"), ""]} />
+        <TableSkeleton label={translateInterface("Loading instances")} columns={[translateInterface("Instance"), translateInterface("ID"), translateInterface("Model group"), ""]} />
       ) : instances.length === 0 ? (
         <EmptyState icon="key" title={translateInterface("No instances yet.")} actions={<button className="btn-primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} />{translateInterface("New instance")}</button>}>
           <p>{translateInterface("Apps that YouEye connects get one automatically. Create one yourself for any other tool, then give it an API key.")}</p>
@@ -138,7 +138,7 @@ function CreateInstanceModal({
     try {
       await api.post("/api/instances", { name, modelGroupId: modelGroupId || undefined });
       onCreated();
-    } catch (err) {
+    } catch {
       setError(translateInterface("Failed to create"));
     } finally {
       setBusy(false);

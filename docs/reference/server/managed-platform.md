@@ -3,7 +3,7 @@
 Managed mode lets one trusted host platform administer a server-wide Pointer
 installation without giving applications or browsers Pointer management
 credentials. The normative HTTP contract is
-[platform-api.v1.openapi.yaml](./contracts/platform-api.v1.openapi.yaml).
+[platform-api.v1.openapi.yaml](../../../packages/contracts/specs/platform-api.v1.openapi.yaml).
 
 ## Identity and authorization
 

@@ -35,6 +35,10 @@ test('the count axis reads in round steps, never in quarters of its top', () => 
   assert.deepEqual(countAxis(23), {top: 30, marks: [30, 20, 10, 0]});
   assert.deepEqual(countAxis(9), {top: 10, marks: [10, 5, 0]});
   assert.deepEqual(countAxis(250), {top: 300, marks: [300, 200, 100, 0]});
+  // The highest counts that once read 50, 38, 25, 13 and the like.
+  assert.deepEqual(countAxis(13), {top: 15, marks: [15, 10, 5, 0]});
+  assert.deepEqual(countAxis(99), {top: 100, marks: [100, 50, 0]});
+  assert.deepEqual(countAxis(1234), {top: 1500, marks: [1500, 1000, 500, 0]});
   for (let highest = 0; highest <= 5000; highest += highest < 100 ? 1 : 37) {
     const {top, marks} = countAxis(highest);
     assert.ok(top >= highest, `${highest}: top ${top}`);

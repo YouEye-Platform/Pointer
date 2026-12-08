@@ -39,6 +39,10 @@ Fast local gate:
 pnpm verify
 ```
 
+It includes `pnpm lint`: ESLint over the web app with Next's rules
+(`apps/web/eslint.config.mjs`), no warnings allowed. A rule is turned off only
+in that file, with the reason beside it.
+
 Complete gate:
 
 ```bash
@@ -97,7 +101,38 @@ the version recorded in `pointer_schema_versions` and refuses anything else:
 gaps, a database newer than the release, or Pointer tables without version
 records.
 
-To change the schema, write the next migration by hand:
+A numbered migration raises the recorded version, and an older release refuses
+a newer one: after a rollback to it (installed YouEye boxes roll back the
+program, never the database) Pointer would not start. So the schema stays at
+version 1 (`latest-schema.test.ts` holds it there), and a change that every
+release reading version 1 tolerates (a relaxed or added constraint or index, an
+added nullable column it never reads) is a **schema amendment** instead:
+
+1. Add it to `SCHEMA_AMENDMENTS` in `apps/server/src/db/schema-amendments.ts`:
+   `applied` reads the catalogue, `apply` is idempotent. The runner applies
+   pending amendments on every run, after the numbered migrations, in the same
+   transaction; `--check` lists the pending ones.
+2. Update `apps/server/src/db/schema.ts` so the Drizzle schema matches.
+3. Add a PostgreSQL-backed test that applies it to a version 1 database as an
+   older release left it, keeping its rows, and run the previous release's
+   PostgreSQL-backed tests against a database it amended.
+4. Read what an older release can write into the amended table. After a
+   rollback it writes there without the new release's checks, and the next
+   update reads those rows: the reader must not fail on them.
+
+The first amendment, `instance_models_route_unique`, lets an instance hold one
+model per provider and account (the same model from two custom endpoints).
+Its partial index `idx_instance_models_unnamed_route` lets only one copy of a
+model from one provider (per source) go without an alias: the instance routes
+give a second copy a name of its own, and an older release, which names none, is
+refused it as the old index refused it. An older release can still store a copy
+the person names like another model. Model resolution (`buildModelIndex`) therefore offers a
+direct model whose public name is taken as "<name> (<account or provider
+name>)", or leaves it out with a log line, instead of failing the instance; a
+clash between group entries still fails closed, since groups check their names.
+
+A change that an older release cannot run with needs its own plan before any
+code. Its numbered migration is written by hand:
 
 1. Add `apps/server/drizzle/0002_<name>.sql` (lower-case words joined by `_`),
    written to run once inside the runner's transaction on a database at the

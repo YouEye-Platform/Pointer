@@ -69,7 +69,6 @@ never ambiguous.
 - [Managed/YouEye integration](docs/managed-youeye.md)
 - [Contracts](docs/contracts.md)
 - [Imported source provenance](docs/migration/source-baseline.md)
-- [Authorized implementation plan](docs/implementation-plan.md)
 - [Deployment guidance](docs/deployments/README.md)
 
 The deeper server and web references are under `docs/reference`.

@@ -7,7 +7,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { IconAvatar } from "@/components/IconAvatar";
-import { api, ApiError } from "@/lib/api";
+import { api } from "@/lib/api";
 import { benchmarkScore, type CatalogDetailResponse } from "@/lib/catalog";
 import type { StatsResponse } from "@/lib/stats";
 import { Confidence, EmptyState, Icon, PageHeader, Section, Stat, Stats, StateWord } from "@/components/ui";
@@ -43,7 +43,7 @@ export default function ModelDetailPage() {
       } catch {
         if (!cancelled) setStatsWarning(translateInterface("Observed performance is unavailable. Model details are still shown. Reload to try again."));
       }
-    }).catch((reason) => {
+    }).catch(() => {
       if (!cancelled) setError(translateInterface("Failed to load model"));
     }).finally(() => {
       if (!cancelled) setLoading(false);

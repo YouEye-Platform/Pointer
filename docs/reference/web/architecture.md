@@ -152,7 +152,7 @@ requests, and broken assets.
 Playwright runs against the production standalone server rather than Next's file-watching dev
 server. `pnpm test:e2e` builds, prepares `.next/standalone`, and then executes the browser suite.
 
-## Production deployment
+## Deploying the web app
 
 Build the web artifact from a clean monorepo commit with
 `pnpm artifact:web`. Full standalone runs the generated Next standalone output

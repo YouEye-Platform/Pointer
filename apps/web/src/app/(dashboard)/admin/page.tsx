@@ -5,7 +5,7 @@ import { ConfirmDialog, EmptyState, Icon, PageHeader, Section, Stat, StateWord }
 
 
 import { useEffect, useState } from "react";
-import { api, ApiError } from "@/lib/api";
+import { api } from "@/lib/api";
 import type { BenchmarkDescriptor, SourceState } from "@/lib/catalog";
 
 interface Overview {
@@ -58,7 +58,7 @@ export default function AdminPage() {
   async function maintenance(run: boolean) {
     setBusy(true); setError("");
     try { setCleanup(run ? await api.post("/api/admin/catalog/cleanup") : await api.get("/api/admin/catalog/cleanup")); }
-    catch (e) { setError(translateInterface("Maintenance failed")); }
+    catch { setError(translateInterface("Maintenance failed")); }
     finally { setBusy(false); }
   }
 
@@ -73,7 +73,7 @@ export default function AdminPage() {
       setSettings(Object.fromEntries(rows.map((row) => [row.key, row.value])));
       setBenchmarkSources(benchmarkSourceResponse.sources);
       setError("");
-    } catch (reason) {
+    } catch {
       setError(translateInterface("Admin data failed"));
     }
   }
@@ -88,7 +88,7 @@ export default function AdminPage() {
       await api.put("/api/admin/settings", { settings: Object.fromEntries(Object.entries(settings).filter(([,v])=>v!=="")) });
       setMessage(translateInterface("Settings saved."));
       await load();
-    } catch (reason) {
+    } catch {
       setError(translateInterface("Settings failed"));
     } finally {
       setBusy(false);
@@ -105,7 +105,7 @@ export default function AdminPage() {
       await api.put("/api/admin/benchmark-sources/artificial-analysis/credential", { apiKey });
       setMessage(translateInterface("Artificial Analysis enabled. The key was validated, encrypted, and the catalog was refreshed."));
       await load();
-    } catch (reason) {
+    } catch {
       setError(translateInterface("Artificial Analysis setup failed"));
     } finally {
       setBusy(false);
@@ -121,7 +121,7 @@ export default function AdminPage() {
       setArtificialAnalysisKey("");
       setMessage(translateInterface("Artificial Analysis disabled. Its stored credential and active ranking evidence were removed."));
       await load();
-    } catch (reason) {
+    } catch {
       setError(translateInterface("Artificial Analysis removal failed"));
     } finally {
       setBusy(false);

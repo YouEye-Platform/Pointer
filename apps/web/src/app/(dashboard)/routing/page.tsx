@@ -12,7 +12,7 @@ export default function Routing() {
 
   const [data, setData] = useState<Data | null>(null); const [saved, setSaved] = useState<Data | null>(null); const [error, setError] = useState(""); const [busy, setBusy] = useState(false); const [notice, setNotice] = useState("");
   const loaded = (next: Data) => { setData(next); setSaved(next); };
-  useEffect(() => { api.get<Data>("/api/connections/sidecar-settings").then(loaded).catch(reason => setError(translateInterface("The operation failed."))); }, []);
+  useEffect(() => { api.get<Data>("/api/connections/sidecar-settings").then(loaded).catch(() => setError(translateInterface("The operation failed."))); }, []);
   async function save() { if (!data) return; setBusy(true); setError(""); setNotice(""); try {
     await api.put("/api/connections/sidecar-settings", { webSearch: { enabled: data.webSearch.enabled, model: data.webSearch.model, backend: data.webSearch.backend, streamRoutedModelOutput: data.webSearch.streamRoutedModelOutput }, vision: { enabled: data.vision.enabled, model: data.vision.model, backend: data.vision.backend } });
     loaded(await api.get<Data>("/api/connections/sidecar-settings")); setNotice(translateInterface("Search and vision settings saved."));

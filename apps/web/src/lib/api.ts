@@ -83,7 +83,8 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   }
 
   const text = await res.text();
-  let data: any = undefined;
+  // A JSON body of any shape, or the text when it is not JSON; only `error` is read here.
+  let data: { error?: string | { message?: string } } | string | undefined = undefined;
   try {
     data = text ? JSON.parse(text) : undefined;
   } catch {
@@ -91,7 +92,8 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   }
 
   if (!res.ok) {
-    const msg = data?.error?.message || data?.error || (typeof data === "string" ? data : res.statusText);
+    const error = typeof data === "object" && data !== null ? data.error : undefined;
+    const msg = (typeof error === "object" ? error?.message : undefined) || error || (typeof data === "string" ? data : res.statusText);
     throw new ApiError(res.status, typeof msg === "string" ? msg : JSON.stringify(msg));
   }
   return data as T;
@@ -207,8 +209,8 @@ export async function streamChat(
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}`, ...(sessionId ? {"x-opencode-session":sessionId} : {}) },
       body: JSON.stringify(body),
     });
-  } catch (err: any) {
-    handlers.onError(`network error: ${err?.message || err}`);
+  } catch (err) {
+    handlers.onError(`network error: ${err instanceof Error ? err.message : String(err)}`);
     return;
   }
 
