@@ -9,7 +9,7 @@ import { EmptyState, Icon, PageHeader, Section, StateWord, Switch } from "@/comp
 import { FormSkeleton, TableSkeleton } from "@/components/LoadingSkeleton";
 import { RecentActivity } from "@/components/RecentActivity";
 import { TestTargetPicker } from "@/components/TestTargetPicker";
-import { api, ApiError, streamModelTest } from "@/lib/api";
+import { api, streamModelTest } from "@/lib/api";
 import type { StatsResponse } from "@/lib/stats";
 import {
   defaultComparisonSelection,
@@ -73,7 +73,7 @@ export default function TestModelPage() {
       setTargets(data);
       setPrimary(initial);
       setSecondary(defaultComparisonSelection(data.models, initial));
-    }).catch((reason) => setError(translateInterface("Failed to load testable models")))
+    }).catch(() => setError(translateInterface("Failed to load testable models")))
       .finally(() => setLoading(false));
     refreshHistory();
   }, []);

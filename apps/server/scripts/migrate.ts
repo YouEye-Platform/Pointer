@@ -3,6 +3,7 @@ import postgres from "postgres";
 import { classifySchema } from "./migration-state";
 import { createPostgresClient } from "../src/db/postgres-client";
 import { LATEST_POINTER_SCHEMA_VERSION } from "../src/db/latest-schema.mjs";
+import { pendingSchemaAmendments } from "../src/db/schema-amendments";
 
 const migrationDirectory = process.env.POINTER_MIGRATIONS_DIR
   ? new URL(`file://${process.env.POINTER_MIGRATIONS_DIR.replace(/\/$/, "")}/`)
@@ -106,6 +107,10 @@ try {
     console.log(
       `Pointer schema check: state=${state.kind} current=${state.currentVersion} release=${latestVersion}`
     );
+    if (state.kind === "versioned" && state.currentVersion === latestVersion) {
+      const pending = await pendingSchemaAmendments(client);
+      console.log(`Pointer schema amendments pending: ${pending.map((amendment) => amendment.name).join(", ") || "none"}`);
+    }
   } else {
     await client.begin(async (transaction) => {
       await transaction`SELECT pg_advisory_xact_lock(hashtext('pointer-schema-migration'))`;
@@ -114,54 +119,67 @@ try {
       const state = classifySchema(current.tables, current.versions, latestVersion);
       if (state.kind === "versioned" && state.currentVersion === latestVersion) {
         console.log(`Pointer schema is current at version ${latestVersion}`);
-        return;
-      }
-
-      const [{ can_create: canCreate }] = await transaction<{ can_create: boolean }[]>`
-        SELECT has_schema_privilege(current_user, current_schema(), 'CREATE') AS can_create
-      `;
-      if (!canCreate) {
-        throw new Error(
-          "Migration role lacks CREATE on the Pointer schema; use the database owner or a dedicated migration role"
-        );
-      }
-
-      const selected = migrationFiles.filter(
-        (migration) => migration.version > state.currentVersion
-      );
-      for (const migration of selected) {
-        const migrationSql = await readFile(
-          new URL(migration.name, migrationDirectory),
-          "utf8"
-        );
-        await transaction.unsafe(migrationSql);
-        console.log(`Applied ${migration.name}`);
-      }
-
-      const versionTable = await transaction<{ present: boolean }[]>`
-        SELECT to_regclass(current_schema() || '.pointer_schema_versions') IS NOT NULL AS present
-      `;
-      if (!versionTable[0]?.present) {
-        throw new Error("Migration set did not create pointer_schema_versions");
-      }
-      for (const migration of selected) {
-        await transaction`
-          INSERT INTO pointer_schema_versions (version)
-          VALUES (${migration.version})
-          ON CONFLICT (version) DO NOTHING
+      } else {
+        const [{ can_create: canCreate }] = await transaction<{ can_create: boolean }[]>`
+          SELECT has_schema_privilege(current_user, current_schema(), 'CREATE') AS can_create
         `;
+        if (!canCreate) {
+          throw new Error(
+            "Migration role lacks CREATE on the Pointer schema; use the database owner or a dedicated migration role"
+          );
+        }
+
+        const selected = migrationFiles.filter(
+          (migration) => migration.version > state.currentVersion
+        );
+        for (const migration of selected) {
+          const migrationSql = await readFile(
+            new URL(migration.name, migrationDirectory),
+            "utf8"
+          );
+          await transaction.unsafe(migrationSql);
+          console.log(`Applied ${migration.name}`);
+        }
+
+        const versionTable = await transaction<{ present: boolean }[]>`
+          SELECT to_regclass(current_schema() || '.pointer_schema_versions') IS NOT NULL AS present
+        `;
+        if (!versionTable[0]?.present) {
+          throw new Error("Migration set did not create pointer_schema_versions");
+        }
+        for (const migration of selected) {
+          await transaction`
+            INSERT INTO pointer_schema_versions (version)
+            VALUES (${migration.version})
+            ON CONFLICT (version) DO NOTHING
+          `;
+        }
+
+        const finalInventory = await inventory(transaction);
+        const finalState = classifySchema(
+          finalInventory.tables,
+          finalInventory.versions,
+          latestVersion
+        );
+        if (finalState.currentVersion !== latestVersion) {
+          throw new Error("Migration completed without reaching the release schema version");
+        }
+        console.log(`Pointer schema migrated to version ${latestVersion}`);
       }
 
-      const finalInventory = await inventory(transaction);
-      const finalState = classifySchema(
-        finalInventory.tables,
-        finalInventory.versions,
-        latestVersion
-      );
-      if (finalState.currentVersion !== latestVersion) {
-        throw new Error("Migration completed without reaching the release schema version");
+      // Compatible changes inside schema 1 (src/db/schema-amendments.ts), on every run: a database restored from
+      // an older backup, or migrated by an older release, gets them here.
+      for (const amendment of await pendingSchemaAmendments(transaction)) {
+        try {
+          await amendment.apply(transaction);
+        } catch (error) {
+          throw new Error(`Schema amendment ${amendment.name} failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        console.log(`Applied schema amendment ${amendment.name}`);
       }
-      console.log(`Pointer schema migrated to version ${latestVersion}`);
+      if ((await pendingSchemaAmendments(transaction)).length > 0) {
+        throw new Error("Schema amendments did not apply");
+      }
     });
   }
 } finally {

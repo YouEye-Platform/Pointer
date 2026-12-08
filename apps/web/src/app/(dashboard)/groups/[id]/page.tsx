@@ -10,7 +10,7 @@ import { useCallback, useEffect, useState } from "react";
 import { IconAvatar } from "@/components/IconAvatar";
 import { Modal } from "@/components/Modal";
 import { ConfirmDialog, EmptyState, Icon, PageHeader, Section, StateWord, Switch } from "@/components/ui";
-import { api, ApiError } from "@/lib/api";
+import { api } from "@/lib/api";
 import { type CatalogDetailResponse, type CatalogListResponse, type CatalogModel } from "@/lib/catalog";
 import type { GroupDetail, GroupEntry } from "@/lib/groups";
 import { ModelKindBadge } from "@/components/ModelKindBadge";
@@ -19,7 +19,6 @@ import { useProviderLabel } from "@/lib/provider-names";
 
 export default function GroupDetailPage() {
   const translateInterface = usePointerTranslations();
-  const format = usePointerFormats();
 
   const id = decodeURIComponent(String(useParams<{ id: string }>().id));
   const router = useRouter();
@@ -37,7 +36,7 @@ export default function GroupDetailPage() {
     setError("");
     try {
       setGroup(await api.get<GroupDetail>(`/api/groups/${encodeURIComponent(id)}`));
-    } catch (reason) {
+    } catch {
       setError(translateInterface("Failed to load group"));
       setGroup(null);
     } finally {
@@ -52,7 +51,7 @@ export default function GroupDetailPage() {
     try {
       await api.put(`/api/groups/${encodeURIComponent(id)}/set-default`);
       await load();
-    } catch (reason) {
+    } catch {
       setError(translateInterface("Failed to set default group"));
     } finally {
       setBusy("");
@@ -69,7 +68,7 @@ export default function GroupDetailPage() {
       await api.put(`/api/groups/${encodeURIComponent(id)}`, { name });
       await load();
       setRenaming(false);
-    } catch (reason) {
+    } catch {
       setError(translateInterface("Failed to rename group"));
     } finally {
       setBusy("");
@@ -82,7 +81,7 @@ export default function GroupDetailPage() {
     try {
       await api.del(`/api/groups/${encodeURIComponent(id)}`);
       router.push("/groups");
-    } catch (reason) {
+    } catch {
       setConfirmDelete(false);
       setError(translateInterface("Failed to delete group"));
       setBusy("");
@@ -96,7 +95,7 @@ export default function GroupDetailPage() {
       await api.put(`/api/groups/${encodeURIComponent(id)}/entries/${encodeURIComponent(entry.id)}`, changes);
       await load();
       return true;
-    } catch (reason) {
+    } catch {
       setError(translateInterface("Failed to update model"));
       return false;
     } finally {
@@ -110,7 +109,7 @@ export default function GroupDetailPage() {
       await api.del(`/api/groups/${encodeURIComponent(id)}/entries/${encodeURIComponent(entry.id)}`);
       setRemovingEntry(null);
       await load();
-    } catch (reason) {
+    } catch {
       setRemovingEntry(null);
       setError(translateInterface("Failed to remove model"));
     } finally {
@@ -126,7 +125,7 @@ export default function GroupDetailPage() {
     try {
       await api.put(`/api/groups/${encodeURIComponent(id)}/entries/reorder`, { entryIds: ids });
       await load();
-    } catch (reason) {
+    } catch {
       setError(translateInterface("Failed to reorder models"));
       await load();
     } finally {
@@ -294,7 +293,7 @@ function AddModelModal({ group, onClose, onAdded }: { group: GroupDetail; onClos
         ]);
         setTotal(result.total);
       }
-    }).catch((reason) => {
+    }).catch(() => {
       if (!cancelled) setError(translateInterface("Failed to load models"));
     }).finally(() => {
       if (!cancelled) setLoading(false);
@@ -324,7 +323,7 @@ function AddModelModal({ group, onClose, onAdded }: { group: GroupDetail; onClos
         ...(alias.trim() ? { alias: alias.trim() } : {}),
       });
       await onAdded();
-    } catch (reason) {
+    } catch {
       setError(translateInterface("Failed to add model"));
     } finally {
       setBusy(false);
@@ -417,7 +416,7 @@ function ChangeProviderModal({
       .then((result) => {
         if (!cancelled) setDetail(result);
       })
-      .catch((reason) => {
+      .catch(() => {
         if (!cancelled) setError(translateInterface("Failed to load provider routes"));
       });
     return () => { cancelled = true; };
@@ -451,7 +450,7 @@ function ChangeProviderModal({
           const [providerModelKey, providerAccountId] = routeChoice.split("\u0000");
           const updated = await onChange(providerModelKey!, providerAccountId!);
           if (!updated) setError(translateInterface("The provider could not be changed. Review the group error and try again."));
-        } catch (reason) {
+        } catch {
           setError(translateInterface("Failed to change provider"));
         } finally {
           setBusy(false);

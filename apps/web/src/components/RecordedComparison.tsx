@@ -2,7 +2,7 @@
 import { usePointerTranslations, usePointerFormats } from "@/lib/i18n";
 import { TableSkeleton } from "@/components/LoadingSkeleton";
 import { useState } from "react";
-import { api, ApiError } from "@/lib/api";
+import { api } from "@/lib/api";
 import { Confidence, Icon, Section } from "@/components/ui";
 
 interface CompareResponse { kind: string; entities: Array<{ id: string; requests: number; confidence: string; successRate: number | null; avgLatency: number | null; p95Latency: number | null; avgTtfb: number | null; avgTokensPerSecond: number | null; totalCost: number | null }> }
@@ -12,7 +12,7 @@ export function RecordedComparison() {
   const { metric } = format;
   const [busy, setBusy] = useState(false);
   const [kind, setKind] = useState("models"); const [ids, setIds] = useState(""); const [days, setDays] = useState(30); const [data, setData] = useState<CompareResponse | null>(null); const [error, setError] = useState("");
-  async function compare() { const values = ids.split(",").map((value) => value.trim()).filter(Boolean); if (!values.length || values.length > 5) return setError(translateInterface("Enter one to five comma-separated IDs.")); setError(""); setBusy(true); setData(null); try { setData(await api.get<CompareResponse>(`/api/stats/compare?${kind}=${encodeURIComponent(values.join(","))}&days=${days}`)); } catch (reason) { setError(translateInterface("Compare failed")); } finally { setBusy(false); } }
+  async function compare() { const values = ids.split(",").map((value) => value.trim()).filter(Boolean); if (!values.length || values.length > 5) return setError(translateInterface("Enter one to five comma-separated IDs.")); setError(""); setBusy(true); setData(null); try { setData(await api.get<CompareResponse>(`/api/stats/compare?${kind}=${encodeURIComponent(values.join(","))}&days=${days}`)); } catch { setError(translateInterface("Compare failed")); } finally { setBusy(false); } }
   return <Section title={translateInterface("Recorded comparison")} description={translateInterface("Up to five models or providers. Low sample confidence is shown explicitly.")}>
     <form className="inline-form" onSubmit={(event) => { event.preventDefault(); void compare(); }}>
       <div className="field narrow"><label htmlFor="compare-kind">{translateInterface("Entity type")}</label><select id="compare-kind" value={kind} disabled={busy} onChange={(event) => setKind(event.target.value)}><option value="models">{translateInterface("Models")}</option><option value="providers">{translateInterface("Providers")}</option></select></div>

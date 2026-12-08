@@ -13,11 +13,11 @@ export function GroupRouting({ groupId, entries }: { groupId: string; entries: E
   const [combos, setCombos] = useState<Combo[]>([]); const [draft, setDraft] = useState<Combo | null>(null);
   const [editing, setEditing] = useState<number | null>(null); const [error, setError] = useState(""); const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState<number | null>(null);
-  useEffect(() => { api.get<{ combos: Combo[] }>(`/api/groups/${encodeURIComponent(groupId)}/routing`).then(row => setCombos(row.combos)).catch(reason => setError(translateInterface("The operation failed."))); }, [groupId]);
+  useEffect(() => { api.get<{ combos: Combo[] }>(`/api/groups/${encodeURIComponent(groupId)}/routing`).then(row => setCombos(row.combos)).catch(() => setError(translateInterface("The operation failed."))); }, [groupId]);
   async function save(next: Combo[]) {
     setBusy(true); setError("");
     try { await api.put(`/api/groups/${encodeURIComponent(groupId)}/routing`, { combos: next }); setCombos(next); setDraft(null); }
-    catch (reason) { setError(translateInterface("Routing could not save.")); } finally { setBusy(false); }
+    catch { setError(translateInterface("Routing could not save.")); } finally { setBusy(false); }
   }
   const nameOf = (entryId: string) => entries.find(entry => entry.id === entryId)?.modelName;
   return <Section title={translateInterface("Routing choices")} description={translateInterface("Give apps one model name with failover or weighted rotation across this group's models.")}

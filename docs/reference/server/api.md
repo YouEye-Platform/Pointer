@@ -46,7 +46,7 @@ host platform assertion described in
 | DELETE | `/installations/:externalInstallationId` | Archive and revoke while preserving history |
 
 The normative paths, schemas, security scheme, and stable error envelope are in
-[platform-api.v1.openapi.yaml](./contracts/platform-api.v1.openapi.yaml).
+[platform-api.v1.openapi.yaml](../../../packages/contracts/specs/platform-api.v1.openapi.yaml).
 Generated TypeScript types live in
 `apps/server/src/generated/platform-api-v1.ts`.
 
@@ -116,13 +116,31 @@ custom endpoints are revalidated before provider use.
 | GET | `/:id` | Instance + models + keys + linked group entries |
 | PUT | `/:id` | `{ name?, icon?, color?, modelGroupId? }` |
 | DELETE | `/:id` | Delete (cascades its keys) |
-| POST | `/:id/models` | `{ modelId, providerId, alias?, enabled?, isDefault?, source? }` |
+| POST | `/:id/models` | `{ modelId, providerId, providerAccountId?, alias?, enabled?, isDefault?, source? }` |
 | PUT | `/:id/models/:mid` | `{ alias?, priority?, enabled? }` |
 | DELETE | `/:id/models/:mid` | Remove a model |
-| POST | `/:id/provider-models` | `{ providerId, models: string[] }` — batch add provider-toggled |
-| DELETE | `/:id/provider-models` | `{ providerId, models?: string[] }` — batch remove |
+| POST | `/:id/provider-models` | `{ providerId, providerAccountId?, models: string[] }` — batch add provider-toggled; `{ added, nameInUse }` |
+| DELETE | `/:id/provider-models` | `{ providerId, providerAccountId?, models?: string[] }` — batch remove (only that account's, or `null`: those without one) |
 
 > Instance-model sub-routes verify instance ownership (a hardening over v05).
+
+An instance holds a model once per provider and account: the same model from two
+custom endpoints (two accounts of one provider) is two models. `providerAccountId`
+must be one of the caller's active accounts of `providerId`, else `400
+provider_account_unavailable`. A second add of the same model, provider and account
+answers `409 instance_model_exists`.
+
+Every model of an instance has a public name of its own (its alias, else the catalogue's
+name; `provider/model` for a provider-toggled one). An added model without an alias whose name is taken gets the alias
+"<name> (<account or provider name>)"; a taken alias, at an add or a rename, answers
+`409 model_name_conflict`. The batch add leaves a model whose `provider/model` name is
+taken (the same model from another account of that provider) out and lists it in
+`nameInUse`; add it with `POST /:id/models` instead. Group entries, routing rules and
+switched-off models count. Only one copy of a model from one provider goes without an alias (per source).
+A direct model that still has a taken name (named by hand in an older release after a
+rollback, or named before a group entry took the name) is offered as
+"<name> (<account or provider name>)", or left out with a log line; the instance's other
+models keep routing.
 > Manual instance-model aliases are trimmed, limited to 200 characters, and cannot claim a hidden
 > positional alias.
 

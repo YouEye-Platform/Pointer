@@ -128,7 +128,8 @@ runuser -u postgres -- env 'DATABASE_URL=postgresql:///pointer?host=/var/run/pos
 The runner uses a transaction-scoped advisory lock, distinguishes fresh,
 current and unsupported schemas, initializes a fresh database from the
 packaged `0001_baseline.sql`, applies each later numbered SQL migration once
-and records its version. It refuses a mismatched database name, a future
+and records its version, then applies any pending compatible amendment to
+schema 1 (`--check` lists them as `Pointer schema amendments pending`). It refuses a mismatched database name, a future
 schema, Pointer tables without version records, an ambiguous partial schema
 or a role without migration privileges. A database from a pre-release Pointer
 (schema versions up to 27, before the version 1 baseline) is refused as newer

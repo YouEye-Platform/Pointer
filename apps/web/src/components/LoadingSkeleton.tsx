@@ -8,7 +8,7 @@ export function LoadingSkeleton({ label, children }: { label: string; children: 
 export function SkeletonLine({ wide = false }: { wide?: boolean }) {
   return <span className={`skeleton line ${wide ? "wide" : ""}`} />;
 }
-export function TableSkeleton({ columns, rows = 5, label, bare = false }: { columns: string[]; rows?: number; label?: string; bare?: boolean }) {
+export function TableSkeleton({ columns, rows = 5, label }: { columns: string[]; rows?: number; label?: string }) {
   const translateInterface = usePointerTranslations();
   return <LoadingSkeleton label={label ?? translateInterface("Loading rows")}><div className={"table-wrap"}><table><thead><tr>{columns.map((column, index) => <th key={index}>{column}</th>)}</tr></thead><tbody>{Array.from({ length: rows }, (_, row) => <tr key={row}>{columns.map((_, column) => <td key={column}><SkeletonLine wide={column === 0} /></td>)}</tr>)}</tbody></table></div></LoadingSkeleton>;
 }

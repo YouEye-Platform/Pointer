@@ -8,6 +8,7 @@
     "build:server": "pnpm --filter @pointer/server build && pnpm --filter @pointer/cli build",
     "build:web": "pnpm --filter @pointer/web build",
     "typecheck": "pnpm typecheck:engine && pnpm --filter @pointer/contracts typecheck && pnpm --filter @pointer/server typecheck && pnpm --filter @pointer/cli typecheck && pnpm --filter @pointer/web typecheck",
+    "lint": "pnpm --filter @pointer/web lint",
     "test": "pnpm test:unit",
     "test:engine": "pnpm --filter @pointer/engine test",
     "typecheck:engine": "pnpm --filter @pointer/engine typecheck",
@@ -20,7 +21,7 @@
     "artifact:server": "node scripts/build-server-artifact.mjs",
     "artifact:web": "node scripts/build-web-artifact.mjs",
     "artifact:verify": "node scripts/verify-artifacts.mjs",
-    "verify": "pnpm public-source:check && pnpm typecheck && pnpm contracts:check && pnpm deployment:check && pnpm build:server && pnpm test:unit && pnpm build:web",
+    "verify": "pnpm public-source:check && pnpm typecheck && pnpm lint && pnpm contracts:check && pnpm deployment:check && pnpm build:server && pnpm test:unit && pnpm build:web",
     "verify:full": "pnpm verify && pnpm test:postgres && pnpm test:e2e && pnpm artifact:server && pnpm artifact:web && pnpm artifact:verify",
     "public-source:check": "node scripts/check-public-source.mjs"
   },

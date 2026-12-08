@@ -88,7 +88,8 @@ deployment configuration cannot bypass those checks.
 Every database, development or production, is created and upgraded by
 `scripts/migrate.ts` (`bun run db:migrate --expect-database <name>`): it applies
 `drizzle/0001_baseline.sql` to an empty database and then each later numbered
-migration once. Migrations are written by hand; see "Database schema and
+migration once, and then the compatible amendments to schema 1 that are not
+applied yet. Migrations are written by hand; see "Database schema and
 migrations" in [development.md](../../development.md). In production, run it
 with a database owner or dedicated migration role, only after backup
 restoration has been rehearsed; see [deployment.md](../../deployment.md).

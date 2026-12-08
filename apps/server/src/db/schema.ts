@@ -7,6 +7,7 @@ import {
   timestamp,
   jsonb,
   uniqueIndex,
+  unique,
   index,
   check,
   date,
@@ -1000,7 +1001,13 @@ export const instanceModels = pgTable(
     source: text("source").default("custom"), // 'custom' | 'provider'
   },
   (t) => [
-    uniqueIndex("idx_instance_model_provider").on(t.instanceId, t.modelId, t.providerId),
+    // One row per model, provider and account; rows without an account stay one per provider. Applied to schema 1
+    // by src/db/schema-amendments.ts, which replaced idx_instance_model_provider (instance, model, provider).
+    unique("instance_models_route_unique").on(t.instanceId, t.modelId, t.providerId, t.providerAccountId).nullsNotDistinct(),
+    // Only one copy of a model from one provider (per source) goes without an alias; see schema-amendments.ts.
+    uniqueIndex("idx_instance_models_unnamed_route")
+      .on(t.instanceId, t.modelId, t.providerId, sql`coalesce(${t.source}, 'custom')`)
+      .where(sql`${t.alias} is null`),
     index("idx_instance_models_instance").on(t.instanceId),
     index("idx_instance_models_provider_account").on(t.providerAccountId),
   ]

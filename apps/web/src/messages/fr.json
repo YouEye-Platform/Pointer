@@ -92,7 +92,6 @@
   "Request diagnostics": "Diagnostic des requêtes",
   "Recent engine requests for your accounts. Actual routes, attempts and reported usage; request contents are not shown.": "Requêtes récentes du moteur pour vos comptes. Routes, tentatives et utilisation réelles ; le contenu des requêtes n’est pas affiché.",
   "Refresh requests": "Actualiser les requêtes",
-  "Provider ID": "Identifiant du fournisseur",
   "Status": "État",
   "All": "Tout",
   "Request rejections": "Rejets de requêtes",
@@ -234,6 +233,10 @@
   "Create group": "Créer le groupe",
   "Failed to load instance": "Impossible de charger l’instance",
   "Add failed": "Échec de l’ajout",
+  "This model is already added from this account": "Ce modèle est déjà ajouté depuis ce compte",
+  "This model is already added from this provider": "Ce modèle est déjà ajouté depuis ce fournisseur",
+  "Choose one of your active accounts of this provider": "Choisissez l’un de vos comptes actifs de ce fournisseur",
+  "Another model on this instance already has this name": "Un autre modèle de cette instance porte déjà ce nom",
   "Loading instance...": "Chargement de l’instance…",
   "Back to instances": "Retour aux instances",
   "Routing workspace": "Espace de routage",
@@ -1095,5 +1098,6 @@
   "Added here": "Ajouté ici",
   "From the provider": "Du fournisseur",
   "Routing choice": "Choix de routage",
-  "Show only these requests": "Afficher uniquement ces requêtes"
+  "Show only these requests": "Afficher uniquement ces requêtes",
+  "Custom endpoints": "Points d’accès personnalisés"
 }

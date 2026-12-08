@@ -141,17 +141,16 @@ migration runner, numbered SQL migrations, provider manifests, package
 metadata and a source-bound `release-manifest.json`; it contains no Web UI,
 credentials, or legal files not established by Pointer-owned repository context.
 
-For pre-release integration, the build platform's unsigned fast-development lane can
-build this exact manifest from a pushed Pointer commit and apply it to one
-exact-identity test VM. The deployment runs migrations from the candidate,
+A development build of a pushed Pointer commit can be applied to one test box
+before release. The deployment runs migrations from the candidate,
 atomically swaps `/opt/pointer`, preserves `/etc/youeye-pointer.env` and all
 database/provider state, checks both `/readyz` listeners, and automatically
 restores the pre-deploy VM checkpoint on failure. It does not create a tag,
 public release, or appliance.
 
-## Integration gate
+## Integration checks
 
-Before YouEye production integration:
+Before a release that changes the managed integration:
 
 1. run managed contract and PostgreSQL tests;
 2. verify listener route separation from the deployed artifact;

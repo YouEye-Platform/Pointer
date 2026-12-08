@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,11 @@ import { ContinuationScope } from "../../../apps/server/src/services/engine-cont
 import { projectEngineResponse } from "../../../apps/server/src/services/engine-response";
 import { googleEngineRequest, googleEngineResponse } from "../../../apps/server/src/services/engine-google";
 import {projectEngineAttempts} from '../../../apps/server/src/services/engine-failure-receipt';
+
+// Every test here starts at least one engine process, and loading the pinned engine takes 1.5-2 s on an idle
+// 4-core machine (most of each test); a restart doubles it. Under load (another verify beside this one) that passed
+// bun's 5 s default at random, so each test gets a minute: a hung engine still fails, a busy machine does not.
+setDefaultTimeout(60_000);
 
 const roots: string[] = [];
 const engines: EngineProcess[] = [];

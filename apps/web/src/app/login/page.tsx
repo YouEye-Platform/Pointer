@@ -4,7 +4,7 @@ import { usePointerTranslations } from "@/lib/i18n";
 import { useState } from "react";
 import { focusOnFinePointer } from "@/lib/focus";
 import Link from "next/link";
-import { api, ApiError, runtimePath } from "@/lib/api";
+import { api, runtimePath } from "@/lib/api";
 import { useAuth, type User } from "@/lib/store";
 import { AuthAvailabilityGate } from "@/components/AuthAvailabilityGate";
 import { Icon } from "@/components/ui";
@@ -26,7 +26,7 @@ export default function LoginPage() {
       const res = await api.post<{ token: string; user: User }>("/api/auth/login", { email, password });
       setAuth(res.token, res.user);
       window.location.replace(runtimePath("/dashboard"));
-    } catch (err) {
+    } catch {
       setError(translateInterface("Login failed"));
     } finally {
       setBusy(false);

@@ -92,7 +92,6 @@
   "Request diagnostics": "Anfragediagnose",
   "Recent engine requests for your accounts. Actual routes, attempts and reported usage; request contents are not shown.": "Letzte Engine-Anfragen Ihrer Konten. Tatsächliche Routen, Versuche und gemeldete Nutzung; Anfrageinhalte werden nicht angezeigt.",
   "Refresh requests": "Anfragen aktualisieren",
-  "Provider ID": "Anbieter-ID",
   "Status": "Status",
   "All": "Alle",
   "Request rejections": "Abgelehnte Anfragen",
@@ -234,6 +233,10 @@
   "Create group": "Gruppe erstellen",
   "Failed to load instance": "Instanz konnte nicht geladen werden",
   "Add failed": "Hinzufügen fehlgeschlagen",
+  "This model is already added from this account": "Dieses Modell ist über dieses Konto bereits hinzugefügt",
+  "This model is already added from this provider": "Dieses Modell ist über diesen Anbieter bereits hinzugefügt",
+  "Choose one of your active accounts of this provider": "Wählen Sie eines Ihrer aktiven Konten dieses Anbieters",
+  "Another model on this instance already has this name": "Ein anderes Modell dieser Instanz hat diesen Namen bereits",
   "Loading instance...": "Instanz wird geladen…",
   "Back to instances": "Zurück zu Instanzen",
   "Routing workspace": "Routing-Arbeitsbereich",
@@ -1095,5 +1098,6 @@
   "Added here": "Hier hinzugefügt",
   "From the provider": "Vom Anbieter",
   "Routing choice": "Routing-Option",
-  "Show only these requests": "Nur diese Anfragen anzeigen"
+  "Show only these requests": "Nur diese Anfragen anzeigen",
+  "Custom endpoints": "Eigene Endpunkte"
 }

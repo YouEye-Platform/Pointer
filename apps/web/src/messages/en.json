@@ -92,7 +92,6 @@
   "Request diagnostics": "Request diagnostics",
   "Recent engine requests for your accounts. Actual routes, attempts and reported usage; request contents are not shown.": "Recent engine requests for your accounts. Actual routes, attempts and reported usage; request contents are not shown.",
   "Refresh requests": "Refresh requests",
-  "Provider ID": "Provider ID",
   "Status": "Status",
   "All": "All",
   "Request rejections": "Request rejections",
@@ -234,6 +233,10 @@
   "Create group": "Create group",
   "Failed to load instance": "Failed to load instance",
   "Add failed": "Add failed",
+  "This model is already added from this account": "This model is already added from this account",
+  "This model is already added from this provider": "This model is already added from this provider",
+  "Choose one of your active accounts of this provider": "Choose one of your active accounts of this provider",
+  "Another model on this instance already has this name": "Another model on this instance already has this name",
   "Loading instance...": "Loading instance...",
   "Back to instances": "Back to instances",
   "Routing workspace": "Routing workspace",
@@ -1095,5 +1098,6 @@
   "Added here": "Added here",
   "From the provider": "From the provider",
   "Routing choice": "Routing choice",
-  "Show only these requests": "Show only these requests"
+  "Show only these requests": "Show only these requests",
+  "Custom endpoints": "Custom endpoints"
 }

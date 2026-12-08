@@ -184,6 +184,22 @@ describe("hidden positional model aliases", () => {
       .toThrow("Duplicate public model name");
   });
 
+  test("a direct model whose name is taken is offered under its label, or left out; the others keep routing", () => {
+    const group = indexInput("Qwen3 Coder", "qwen3-coder", "provider-a");
+    const home = { ...indexInput("Qwen3 Coder", "qwen3-coder", "custom-openai-compatible"), providerAccountId: "home", clashLabel: "Home GPU" };
+    const work = { ...indexInput("Qwen3 Coder", "qwen3-coder", "custom-openai-compatible"), providerAccountId: "work", clashLabel: "Work server" };
+    const again = { ...indexInput("Qwen3 Coder", "qwen3-coder-next", "custom-openai-compatible"), providerAccountId: "work", clashLabel: "Work server" };
+    const reserved = { ...indexInput("Default", "model-named-default", "provider-b"), clashLabel: "" };
+    const other = { ...indexInput("Other", "other", "provider-b"), clashLabel: "Provider B" };
+    const index = buildModelIndex([group, home, work, again, reserved, other], [group]);
+
+    expect(index.advertisedModels.map(entry => entry.displayName))
+      .toEqual(["Qwen3 Coder", "Qwen3 Coder (Home GPU)", "Qwen3 Coder (Work server)", "Other"]);
+    expect(index.routesByName.get("qwen3 coder (work server)")?.modelId).toBe("qwen3-coder");
+    expect(index.routesByName.get("default")?.modelId).toBe("qwen3-coder");
+    expect(index.routesByName.get("other")?.modelId).toBe("other");
+  });
+
   test("keeps the same model from multiple accounts requestable through explicit aliases", () => {
     const first = indexInput("Same", "model-a", "provider-a");
     const second = indexInput("Same Backup", "model-a", "provider-a");

@@ -2,7 +2,7 @@
 import { usePointerTranslations } from "@/lib/i18n";
 import { TableSkeleton } from "@/components/LoadingSkeleton";
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError } from "@/lib/api";
+import { api } from "@/lib/api";
 import { Modal } from "@/components/Modal";
 import { ConfirmDialog, EmptyState, Icon, Section, StateWord } from "@/components/ui";
 import Link from "next/link";
@@ -33,7 +33,7 @@ export function InstanceApiKeys({ instanceId, instanceName }: { instanceId: stri
     try {
       const detail = await api.get<{ keys: ApiKey[] }>(`/api/instances/${encodeURIComponent(instanceId)}`);
       setKeys(detail.keys);
-    } catch (err) {
+    } catch {
       setError(translateInterface("Failed to load"));
     } finally {
       setLoading(false);
@@ -51,7 +51,7 @@ export function InstanceApiKeys({ instanceId, instanceName }: { instanceId: stri
       await api.del(`/api/keys/${encodeURIComponent(id)}`);
       setRevoking(null);
       await load();
-    } catch (err) {
+    } catch {
       setError(translateInterface("Revoke failed"));
     } finally { setBusy(false); }
   }
@@ -63,7 +63,7 @@ export function InstanceApiKeys({ instanceId, instanceName }: { instanceId: stri
       {error && <div className="notice danger" role="alert"><Icon name="fail" /><div>{error}</div></div>}
 
       {loading ? (
-        <TableSkeleton label={translateInterface("Loading instance API keys")} bare columns={[translateInterface("Name"), translateInterface("Key"), translateInterface("Requests"), translateInterface("Status"), ""]} />
+        <TableSkeleton label={translateInterface("Loading instance API keys")} columns={[translateInterface("Name"), translateInterface("Key"), translateInterface("Requests"), translateInterface("Status"), ""]} />
       ) : keys.length === 0 ? (
         <EmptyState icon="key" title={translateInterface("No API keys yet.")} actions={<button className="btn-primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} />{translateInterface("New key")}</button>}>
           <p>{translateInterface("Make a key, then paste it into the app's settings as its API key.")}</p>
@@ -158,7 +158,7 @@ function CreateKeyModal({
         allowedModels: allowedModels.length ? allowedModels : ["*"],
       });
       onCreated(res.key);
-    } catch (err) {
+    } catch {
       setError(translateInterface("Failed to create key"));
     } finally {
       setBusy(false);

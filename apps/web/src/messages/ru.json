@@ -92,7 +92,6 @@
   "Request diagnostics": "Диагностика запросов",
   "Recent engine requests for your accounts. Actual routes, attempts and reported usage; request contents are not shown.": "Последние запросы движка для ваших учётных записей. Реальные маршруты, попытки и данные использования; содержимое запросов не показывается.",
   "Refresh requests": "Обновить запросы",
-  "Provider ID": "ID провайдера",
   "Status": "Состояние",
   "All": "Все",
   "Request rejections": "Отклонения запросов",
@@ -234,6 +233,10 @@
   "Create group": "Создать группу",
   "Failed to load instance": "Не удалось загрузить экземпляр",
   "Add failed": "Не удалось добавить",
+  "This model is already added from this account": "Эта модель уже добавлена из этого аккаунта",
+  "This model is already added from this provider": "Эта модель уже добавлена от этого провайдера",
+  "Choose one of your active accounts of this provider": "Выберите один из ваших активных аккаунтов этого провайдера",
+  "Another model on this instance already has this name": "У другой модели этого экземпляра уже есть это имя",
   "Loading instance...": "Загрузка экземпляра…",
   "Back to instances": "Назад к экземплярам",
   "Routing workspace": "Рабочая область маршрутизации",
@@ -1095,5 +1098,6 @@
   "Added here": "Добавлена здесь",
   "From the provider": "Из провайдера",
   "Routing choice": "Вариант маршрутизации",
-  "Show only these requests": "Показать только эти запросы"
+  "Show only these requests": "Показать только эти запросы",
+  "Custom endpoints": "Свои адреса"
 }

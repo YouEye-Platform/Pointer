@@ -179,10 +179,7 @@ invoke Pointer's former provider authentication/discovery handlers.
 The dependency is pinned to published OpenCodex 2.100.12 (registry git head
 `740109d34e36dbc3feba27fb30d427f240e9075d`). No upstream source files are patched.
 Both build paths must retain the engine package, its worker entrypoint and all
-upstream runtime assets. The headless artifact carries Bun 1.4.2. The permanent
-offline build kit and dependency store need corresponding input reconciliation
-before that executor can build this branch; its retained manifest digest is
-not evidence of that work having happened.
+upstream runtime assets. The headless artifact carries Bun 1.4.2.
 
 `POINTER_ENGINE_STATE_DIR` selects private persistent storage.
 `POINTER_ENGINE_PROCESSES` defaults to two concurrent owner processes;

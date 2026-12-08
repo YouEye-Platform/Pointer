@@ -35,14 +35,8 @@ application-generated SSE heartbeats.
 Never edit a retained release. Build a new artifact and switch symlinks. The
 artifact manifest and health endpoints must agree on commit identity.
 
-An owner-authorized emergency source overlay is a temporary exception, not a
-release. Record the exact tested source commit, file hashes, pre-overlay backup,
-restart boundary and live acceptance in `docs/deployments/`. Do not change the
-immutable release label to imply that the overlay was built or promoted. A
-normal immutable release should supersede the overlay when scheduled.
-
-The active Responses-heartbeat overlay and its rollback evidence are recorded
-in `docs/deployments/README.md`.
+Do not patch files inside a release. When an urgent fix cannot wait for a
+release, build and deploy a new release that contains it.
 
 ## Backups
 
@@ -66,7 +60,7 @@ decrypted credential during validation.
 4. Start it on alternate server, web and router ports with background jobs
    disabled and an isolated restored database.
 5. Run same-origin and authenticated acceptance.
-6. Stop the canary.
+6. Stop the trial instance.
 7. Apply any migration once, switch `previous` and `current`, restart services.
 8. Change the external proxy only after local full-profile acceptance.
 9. Run public E2E and retain the prior release/LXC during the acceptance window.

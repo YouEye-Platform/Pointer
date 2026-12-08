@@ -165,28 +165,13 @@ Automated acceptance covers:
 - Pointer web add/connect/poll/success behavior with no credential input or rendered token;
 - normal API-key provider and Codex-specific flow regression coverage.
 
-Live owner acceptance completed on 2026-07-28. The connected account reported a safe `fresh` state,
-the `GrokPro` tier, no blocked flag, and one discovered `grok-4.5` model using the Responses
-protocol with tools and streaming. Controlled production checks passed through the public
-Responses, Chat Completions, and Messages contracts, including a forced function call and a streamed
-Chat response with usage. Each request returned the unique acceptance marker through Pointer's V1
-gateway.
+A connected account reports its credential state, its tier, whether it is blocked, and the models it
+discovered with their protocol, tool and streaming support. Vision for `grok-4.5` comes from the
+manifest's exact-model fallback described under the Grok adapter.
 
-The same day's vision follow-up proved two separate boundaries. A controlled request through the
-subscription handler and Pointer's typed adapters returned `200` and the expected image marker.
-Before the fallback release, the public gateway correctly failed closed because the incomplete
-discovery row said vision was unsupported. After the exact-model fallback was deployed and the
-provider resynced, `GET /v1/models` advertised vision and a public Responses request using an
-external NASA PNG returned `200`, gateway `v1`, the exact visual marker, and input/output usage.
-The disposable instance and key were deleted while the successful telemetry row was retained with a
-null API-key reference. See
-[the Grok vision release record](./deployments/2026-07-28-grok-vision.md).
-
-The live pass did not force-expire or disconnect the owner's credential. Proactive refresh,
-single-flight refresh, rotated-token preservation, terminal refresh quarantine, and disconnect are
-covered by code and automated tests; an actual expiry remains an observational production check.
-There is no reactive retry when a still-valid token is invalidated early by the provider. Reconnect
-is the safe recovery until that behavior is implemented and tested.
+Proactive refresh, single-flight refresh, rotated-token preservation, terminal refresh quarantine,
+and disconnect are covered by automated tests. There is no reactive retry when a still-valid token
+is invalidated early by the provider; reconnecting the account is the recovery.
 
 ## OpenCode Go
 

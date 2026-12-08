@@ -7,7 +7,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Modal } from "@/components/Modal";
-import { api, ApiError } from "@/lib/api";
+import { api } from "@/lib/api";
 import type { GroupSummary } from "@/lib/groups";
 import { IconAvatar } from "@/components/IconAvatar";
 import { ConfirmDialog, EmptyState, Icon, PageHeader, StateWord } from "@/components/ui";
@@ -30,7 +30,7 @@ export default function GroupsPage() {
     setError("");
     try {
       setGroups(await api.get<GroupSummary[]>("/api/groups"));
-    } catch (reason) {
+    } catch {
       setError(translateInterface("Failed to load groups"));
     } finally {
       setLoading(false);
@@ -45,7 +45,7 @@ export default function GroupsPage() {
       await api.put(`/api/groups/${encodeURIComponent(group.id)}/set-default`);
       setStatus(translateInterface("{name} is now the default group.", {name: group.name}));
       await load();
-    } catch (reason) {
+    } catch {
       setError(translateInterface("Failed to set default group"));
     }
   }
@@ -58,7 +58,7 @@ export default function GroupsPage() {
       setConfirming(null);
       setStatus(translateInterface("{name} deleted.", {name: group.name}));
       await load();
-    } catch (reason) {
+    } catch {
       setConfirming(null);
       setError(translateInterface("Failed to delete group"));
     } finally {
@@ -123,7 +123,7 @@ function CreateGroupModal({ onClose, onCreated }: { onClose: () => void; onCreat
     setError("");
     try {
       onCreated(await api.post<GroupSummary>("/api/groups", { name }));
-    } catch (reason) {
+    } catch {
       setError(translateInterface("Failed to create group"));
     } finally {
       setBusy(false);
