@@ -23,7 +23,7 @@ mode retains isolated management and inference listeners for YouEye.
 
 ## Quick start
 
-Requirements: Node.js 22.23.2, pnpm 10.6.2, Bun 1.4.2 and PostgreSQL 17.
+Requirements: Node.js 22.24.0, pnpm 10.34.9, Bun 1.4.5 and PostgreSQL 17.
 
 ```bash
 pnpm install

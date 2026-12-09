@@ -11,8 +11,6 @@ const nextConfig = {
   outputFileTracingRoot: path.join(projectDirectory, "../.."),
   transpilePackages: ["@pointer/contracts"],
   reactStrictMode: true,
-  // `pnpm lint` (part of `pnpm verify`) lints the app with eslint.config.mjs; the build does not lint again.
-  eslint: { ignoreDuringBuilds: true },
   // Compression is handled by the upstream reverse proxy (NPM/nginx) in
   // production. Disabling Next's own gzip keeps proxied API bodies uncompressed,
   // which some tunnels/proxies require to forward response bodies intact.

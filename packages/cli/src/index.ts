@@ -3,8 +3,11 @@
 // backend authority; the CLI only calls its endpoints (which also makes every
 // command a live smoke test of the running server).
 import { loadConfig, saveConfig, configPath, type CliConfig } from "./config";
+import { displayRelease, releaseLine } from "./version";
 
-const VERSION = "0.1.0";
+// Shown in YouEye's numbering ("0.7"); `pointer version --verbose` prints the full line (0.7.0).
+const LINE = releaseLine();
+const VERSION = displayRelease(LINE);
 
 // ── tiny arg parser: splits positionals from --flags (--flag value | --flag=value | --bool) ──
 interface Args {
@@ -284,6 +287,7 @@ Setup
                                          Register first user, create instance, mint ptr_ key
   login --email E --password P           Log in and save the JWT
   whoami                                 Show the logged-in user
+  version [--verbose]                    Show the version (0.7); --verbose: the full line (0.7.0)
 
 Providers
   provider manifests                     List available provider manifests
@@ -307,7 +311,7 @@ async function main() {
     return;
   }
   if (argv[0] === "--version" || argv[0] === "-v" || argv[0] === "version") {
-    console.log(VERSION);
+    console.log(argv.includes("--verbose") ? LINE : VERSION);
     return;
   }
 

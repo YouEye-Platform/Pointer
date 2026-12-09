@@ -1,6 +1,8 @@
 import { mkdir, readFile, writeFile, rm, readdir, copyFile, cp } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
+import { embedManifestScreens } from "../src/lib/embed-screens.ts";
+import { interfaceLocales } from "../src/lib/locale.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const destination = resolve(root, "public/pointer-ui");
@@ -39,6 +41,10 @@ const css = sourceCss.replace(/@font-face\s*\{[^}]+\}/g, "")
   .replaceAll(":root", ":host").replace(/html,\s*body\s*\{/, ".pointer-root {")
   .replaceAll("@media (max-width:", "@container (max-width:")
   + "\n:host { display:block; container-type:inline-size; isolation:isolate; }\n.pointer-root { min-height:100%; }\n";
+// The host builds Settings → AI's menu and allows API paths from these (src/lib/embed-screens.ts).
+const catalogues = Object.fromEntries(await Promise.all(interfaceLocales.map(async locale =>
+  [locale, JSON.parse(await readFile(resolve(root, "src/messages", `${locale}.json`), "utf8"))])));
+const { sections, api } = embedManifestScreens(catalogues);
 const entry = `entry-${hash(moduleText)}.js`;
 const stylesheet = `styles-${hash(css)}.css`;
 const fontFile = `fonts-${hash(fonts)}.css`;
@@ -49,7 +55,7 @@ await Promise.all([
   writeFile(resolve(destination, entry), moduleText),
   writeFile(resolve(destination, stylesheet), css),
   writeFile(resolve(destination, fontFile), fonts),
-  writeFile(resolve(destination, "manifest.json"), JSON.stringify({ contract: 1, react: "19", entry, stylesheet, fonts: fontFile }, null, 2)+"\n"),
+  writeFile(resolve(destination, "manifest.json"), JSON.stringify({ contract: 1, react: "19", entry, stylesheet, fonts: fontFile, sections, api }, null, 2)+"\n"),
   ...fontCopies.map(([source, target]) => copyFile(source, target)),
   ...fontSources.filter(name => /^plex-(?:sans|mono)-LICENSE\.txt$/.test(name)).map(name => copyFile(resolve(root, "public/fonts", name), resolve(destination, "fonts", name))),
   cp(iconDirectory, resolve(destination, "icons", iconFolder), { recursive: true }),
