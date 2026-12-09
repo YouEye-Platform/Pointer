@@ -14,7 +14,7 @@ import {
 } from "./release-lib.mjs";
 
 const metadata = releaseMetadata();
-if (output('bun', ['--version']) !== '1.4.2') throw new Error('The server artifact requires Bun 1.4.2');
+if (output('bun', ['--version']) !== '1.4.5') throw new Error('The server artifact requires Bun 1.4.5');
 const stage = resolve(stagingDirectory, "server");
 ensureReleaseDirectories();
 removeOldArchives("server");

@@ -1099,5 +1099,6 @@
   "From the provider": "Du fournisseur",
   "Routing choice": "Choix de routage",
   "Show only these requests": "Afficher uniquement ces requêtes",
-  "Custom endpoints": "Points d’accès personnalisés"
+  "Custom endpoints": "Points d’accès personnalisés",
+  "AI administration": "Administration de l’IA"
 }

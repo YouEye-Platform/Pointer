@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 export function GET() {
   return NextResponse.json({
     component: "web",
-    version: optionalEnv("POINTER_COMPONENT_VERSION") ?? "0.1.0",
+    version: optionalEnv("POINTER_COMPONENT_VERSION") ?? "0.0.0",
     build: {
       repository: optionalEnv("POINTER_BUILD_REPOSITORY"),
       branch: optionalEnv("POINTER_BUILD_BRANCH"),

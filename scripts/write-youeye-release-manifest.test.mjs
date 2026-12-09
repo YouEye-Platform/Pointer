@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PUBLIC_CANONICAL_REPOSITORY } from "./release-identity.mjs";
@@ -21,8 +21,10 @@ function outputDirectory() {
   return directory;
 }
 
-async function runManifest(directory, version, sourceTree = tree) {
+async function runManifest(directory, version, sourceTree = tree, requiresFile = undefined) {
   const env = { ...process.env, YOUEYE_VERSION: `${line}-dev.3` };
+  delete env.POINTER_REQUIRES_YOUEYE_FILE;
+  if (requiresFile) env.POINTER_REQUIRES_YOUEYE_FILE = requiresFile;
   delete env.YOUEYE_LINE;
   delete env.YOUEYE_SOURCE_TREE;
   if (version !== undefined) env.YOUEYE_LINE = version;
@@ -46,9 +48,23 @@ describe("YouEye release manifest", () => {
     expect(manifest).not.toHaveProperty("branch");
     expect(manifest).not.toHaveProperty("commit");
     expect(manifest.runtime.schemaVersion).toBe(LATEST_POINTER_SCHEMA_VERSION);
-    expect(manifest.runtime.bun).toBe('1.4.2 (bundled)');
-    expect(manifest.runtime.engine).toEqual({package: '@bitkyc08/opencodex', version: '2.100.12'});
+    expect(manifest.runtime.bun).toBe('1.4.5 (bundled)');
+    expect(manifest.runtime.engine).toEqual({package: '@bitkyc08/opencodex', version: '2.100.17'});
     expect(manifest.entrypoints.ui).toBe('ui/manifest.json');
+    expect(manifest).not.toHaveProperty("requiresYouEye");
+  });
+
+  test("names the YouEye the release needs from .youeye/requires-youeye, and only a line", async () => {
+    const directory = outputDirectory(), requires = join(directory, "requires-youeye");
+    writeFileSync(requires, "0.7.0\n");
+    expect((await runManifest(directory, line, tree, requires)).exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(resolve(directory, "release-manifest.json"), "utf8")).requiresYouEye).toBe("0.7.0");
+    for (const value of ["0.7", ">=0.7.0", "0.7.0-dev.1", "v0.7.0"]) {
+      writeFileSync(requires, value);
+      const result = await runManifest(outputDirectory(), line, tree, requires);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr).toContain("requires-youeye");
+    }
   });
 
   test("refuses to write without the VERSION line and a git tree", async () => {

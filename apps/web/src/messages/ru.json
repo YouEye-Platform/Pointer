@@ -1099,5 +1099,6 @@
   "From the provider": "Из провайдера",
   "Routing choice": "Вариант маршрутизации",
   "Show only these requests": "Показать только эти запросы",
-  "Custom endpoints": "Свои адреса"
+  "Custom endpoints": "Свои адреса",
+  "AI administration": "Администрирование ИИ"
 }

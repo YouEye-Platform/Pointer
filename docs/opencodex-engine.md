@@ -176,10 +176,10 @@ invoke Pointer's former provider authentication/discovery handlers.
 
 ## Packaging and updates
 
-The dependency is pinned to published OpenCodex 2.100.12 (registry git head
-`740109d34e36dbc3feba27fb30d427f240e9075d`). No upstream source files are patched.
+The dependency is pinned to published OpenCodex 2.100.17 (registry git head
+`75e972b33affe4b9c85c91a3fa77fdafc057565a`). No upstream source files are patched.
 Both build paths must retain the engine package, its worker entrypoint and all
-upstream runtime assets. The headless artifact carries Bun 1.4.2.
+upstream runtime assets. The headless artifact carries Bun 1.4.5.
 
 `POINTER_ENGINE_STATE_DIR` selects private persistent storage.
 `POINTER_ENGINE_PROCESSES` defaults to two concurrent owner processes;
@@ -198,7 +198,15 @@ upgrade ships, start the previous engine on a state directory the new one has
 written and check that it still lists its providers, keys, combos and custom
 models. For 2.79.0 after 2.100.12 it does: 2.79.0 drops only the fields it does
 not know (some OAuth account details, newer pacing and cost fields) and rebuilds
-its routing history from the usage log.
+its routing history from the usage log. State written by 2.100.17 is read the
+same way by 2.100.12 and by 2.79.0: a provider with two keys, a combo, a custom
+model, a display name and model costs are all listed, and a request through the
+provider is answered.
+
+2.100.17 keeps every management route and the configuration Pointer writes;
+its new settings are optional (more compaction instructions, denied models, a
+per-provider price multiplier). Its provider presets add one more key-based
+service, which the Providers screen lists like the others.
 
 Changes adopted with 2.100.12:
 

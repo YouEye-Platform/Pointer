@@ -6,7 +6,7 @@ export function GET() {
   return NextResponse.json({
     status: "ok",
     component: "web",
-    version: process.env.POINTER_COMPONENT_VERSION?.trim() || "0.1.0",
+    version: process.env.POINTER_COMPONENT_VERSION?.trim() || "0.0.0",
     timestamp: new Date().toISOString(),
   });
 }

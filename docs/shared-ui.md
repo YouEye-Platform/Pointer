@@ -74,6 +74,72 @@ mobile navigation and current-page/focus states. This is presentation only:
 Pointer's server remains responsible for actual route and operation permissions.
 YouEye's adapter places these routes under Settings → AI.
 
+### Screens and API paths in the manifest
+
+Besides `contract`, `react`, `entry`, `stylesheet` and `fonts`, the manifest
+lists what a host with its own navigation needs, so a Pointer release can add or
+change a screen without a host release:
+
+```json
+"sections": [
+  {"id": "providers", "path": "/providers", "label": {"en": "Providers", "de": "Anbieter", "…": "…"},
+   "icon": "plug", "order": 20, "also": ["/connections"]},
+  {"id": "admin", "path": "/admin", "label": {"en": "AI administration", "…": "…"},
+   "icon": "shield", "admin": true, "order": 80}
+],
+"api": ["/api/admin", "/api/catalog", "/api/connections", "…"]
+```
+
+- `sections`: the menu, in `order`. `path` is the screen's route (one segment);
+  `also` lists other routes that belong to it (the host marks the section current
+  there); `admin: true` is for administrators only. `label` is the label in every
+  interface language. `icon` is one of a fixed set (`box`, `chart`, `clock`, `eye`,
+  `flask`, `key`, `layers`, `plug`, `route`, `search`, `settings`, `shield`,
+  `sparkles`, `star`); a host draws its default icon for a name it doesn't know.
+- `api`: the management path prefixes the screens call through the host's API
+  proxy. Never `/api/auth` (the standalone sign-in) or `/api/platform` (the host's
+  own credential): a host refuses both.
+
+Both come from `apps/web/src/lib/embed-screens.ts`. Its test checks that every route
+of the embed's table (`src/embed/entry.tsx`) is in a section, that every `/api/…`
+the screens call is in `api`, and that every `api` entry is a mounted management
+route. Both fields are optional: a host keeps its own lists for a manifest
+without them, and a host that doesn't read them ignores them.
+
+**Adding a screen** therefore needs only a Pointer release on a host that reads
+the two fields: add the page and its route in `entry.tsx`, a section (and any new
+API prefix) in `embed-screens.ts`, its label in every catalogue, and build.
+
+### Hosts before YouEye 0.7.0
+
+YouEye reads `sections`, `api` and `requires_youeye` from 0.7.0 on. A YouEye before
+it (0.6.24 and older) keeps its own menu (Models, Providers, Instances and keys,
+Model groups, Search and vision, Overview, Test model, AI administration) and its
+own allow-list (`/api/providers`, `/api/provider-accounts`, `/api/catalog`,
+`/api/groups`, `/api/instances`, `/api/keys`, `/api/stats`, `/api/test-model`,
+`/api/connections`, `/api/sources`, `/api/codex-auth`, `/api/admin`): a new
+section has no menu entry there, and a call to any other prefix gets 404 "AI
+management route is unavailable".
+
+So, until every channel's YouEye is 0.7.0 or newer, a release whose screens rely
+on more than those lists (a section path or an `api` prefix outside them, or one
+of those screens taken away) sets `.youeye/requires-youeye` to `0.7.0` or later
+(below). The test "older hosts" in `embed-screens.test.ts` refuses the build
+without it.
+
+### A change that needs YouEye
+
+Some changes still need the host: a new host route or setting page outside the
+embed, a call to the platform API, a change of the mount contract or of the
+management assertion. Such a Pointer release names the oldest YouEye it works
+with in `.youeye/requires-youeye` (one line, `X.Y.Z`). The build writes it into
+its build contract (`requiresYouEye` in `release-manifest.json`) and the release
+tool copies it into the release's build manifest (`requires_youeye`). A YouEye box
+below that version does not offer or install the release ("Needs YouEye … or
+newer") until the System is updated, and the release is published on a channel
+only together with, or after, that YouEye. Without the file any supported YouEye
+takes the release.
+
 For host-owned navigation, optional inherited properties map the semantic palette:
 `--pointer-host-background`, `--pointer-host-foreground`, `--pointer-host-card`,
 `--pointer-host-muted`, `--pointer-host-muted-foreground`,
