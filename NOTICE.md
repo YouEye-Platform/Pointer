@@ -2,7 +2,7 @@
 
 Pointer uses [OpenCodex](https://opencodex.me/) as its model proxy engine.
 OpenCodex is developed by the OpenCodex contributors and distributed under the
-MIT License. Pointer's pinned dependency is `@bitkyc08/opencodex` 2.100.17;
+MIT License. Pointer's pinned dependency is `@bitkyc08/opencodex` 2.100.19;
 its complete license is retained in `third-party/opencodex-LICENSE.txt` and in
 the distributed dependency. Pointer's product, identity, groups and application
 integration are maintained separately from that engine.

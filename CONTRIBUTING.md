@@ -27,7 +27,7 @@ from ordinary unit tests.
 The YouEye build is `.youeye/build/pointer`. It is headless, network-denied,
 and produces an unsigned `standalone.tar`. It selects the exact Bun 1.4.5
 `youeye-pointer-build-kit` and `pointer-opencodex` validator. Preserve
-the OpenCodex 2.100.17 pin, private engine state and matching UI content hashes.
+the OpenCodex 2.100.19 pin, private engine state and matching UI content hashes.
 Keep the committed
 `youeye.build.v1` manifest, `build_kind`, validation/profile values, trust
 boundary and output role unchanged unless the owning
