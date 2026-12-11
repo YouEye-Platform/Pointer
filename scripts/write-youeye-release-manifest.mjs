@@ -28,7 +28,7 @@ writeFileSync(resolve(output, "release-manifest.json"), `${JSON.stringify({
   version,
   sourceTree,
   repository: PUBLIC_CANONICAL_REPOSITORY,
-  runtime: { bun: "1.4.5 (bundled)", postgresql: "17", schemaVersion: LATEST_POINTER_SCHEMA_VERSION, engine: { package: "@bitkyc08/opencodex", version: "2.100.17" } },
-  entrypoints: { service: "server.js", migration: "migrate.js", managedIdentityTransition: "transition-managed-identity.js", providerStateImport: "import-provider-state.js", ui: "ui/manifest.json" },
+  runtime: { bun: "1.4.5 (bundled)", postgresql: "17", schemaVersion: LATEST_POINTER_SCHEMA_VERSION, engine: { package: "@bitkyc08/opencodex", version: "2.100.19" } },
+  entrypoints: { service: "server.js", managedStart: "start.js", migration: "migrate.js", managedIdentityTransition: "transition-managed-identity.js", providerStateImport: "import-provider-state.js", ui: "ui/manifest.json" },
   ...(requiresYouEye ? { requiresYouEye } : {}),
 }, null, 2)}\n`);

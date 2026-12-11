@@ -20,7 +20,12 @@ rooted at `server.js` and `migrate.js`, with `drizzle/`, `providers.d/`,
 `package.json`, and `release-manifest.json`. YouEye installs that archive
 without Pointer Web, separates management and inference listeners, and owns
 database, secrets, TLS trust, service wiring, health, backup, restore, and
-updates. Release construction and publication are platform operations; releases
+updates. From YouEye 0.8.0 the release also carries the archive as a container
+image, whose command is `bun --env-file=<YouEye's env file> start.js`:
+`start.js` makes the engine state folder (`POINTER_ENGINE_STATE_DIR`), copies
+`ui/` into the first `POINTER_UI_ARCHIVE_DIRS` folder, runs `migrate.js
+--expect-database <name>` when `POINTER_MIGRATE_ON_START=<name>` is set (a
+failed migration ends the start), then runs `server.js`. Release construction and publication are platform operations; releases
 are unsigned and checked by SHA-256 digest.
 
 ## Host prerequisites

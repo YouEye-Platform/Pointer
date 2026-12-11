@@ -176,8 +176,8 @@ invoke Pointer's former provider authentication/discovery handlers.
 
 ## Packaging and updates
 
-The dependency is pinned to published OpenCodex 2.100.17 (registry git head
-`75e972b33affe4b9c85c91a3fa77fdafc057565a`). No upstream source files are patched.
+The dependency is pinned to published OpenCodex 2.100.19 (registry git head
+`202d93b9593928ba81e0323fbde30926f1449e4f`). No upstream source files are patched.
 Both build paths must retain the engine package, its worker entrypoint and all
 upstream runtime assets. The headless artifact carries Bun 1.4.5.
 
@@ -202,11 +202,19 @@ its routing history from the usage log. State written by 2.100.17 is read the
 same way by 2.100.12 and by 2.79.0: a provider with two keys, a combo, a custom
 model, a display name and model costs are all listed, and a request through the
 provider is answered.
+State written by 2.100.19 is read the same way by 2.100.17.
 
 2.100.17 keeps every management route and the configuration Pointer writes;
 its new settings are optional (more compaction instructions, denied models, a
 per-provider price multiplier). Its provider presets add one more key-based
 service, which the Providers screen lists like the others.
+
+2.100.19 keeps the same management routes, the worker's `loadConfig` and
+`startServer`, the account store the offline import uses, and the configuration
+Pointer writes. Its one new setting, `openaiBatch`, is optional and only turns
+on a command-line feature. The rest of 2.100.18 and 2.100.19 changes the
+desktop app, remote links, the advisor and provider adapters; a dispatched turn
+is now sent once only.
 
 Changes adopted with 2.100.12:
 

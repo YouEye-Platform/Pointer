@@ -16,7 +16,7 @@ test("a retained receipt keeps the engine version it was observed with; anything
   const receipt=(engineVersion:unknown)=>safeEngineReceipt({schema:"pointer.engine-failure.v1",observedAt:"2026-01-01T00:00:00.000Z",
     engine:{generation:"a".repeat(32),startedAt:"2026-01-01T00:00:00.000Z",engineVersion,exitCode:null,signal:null}})?.engine?.engineVersion;
   expect(receipt("2.79.0")).toBe("2.79.0");
-  expect(receipt("2.100.17")).toBe("2.100.17");
-  expect(receipt("2.100.17; provider text")).toBe("unknown");
+  expect(receipt("2.100.19")).toBe("2.100.19");
+  expect(receipt("2.100.19; provider text")).toBe("unknown");
   expect(receipt(undefined)).toBe("unknown");
 });

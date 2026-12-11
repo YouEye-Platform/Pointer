@@ -60,6 +60,8 @@ bun build apps/server/src/index.ts --target=bun --external=@pointer/engine --def
 bun build apps/server/scripts/migrate.ts --target=bun --outfile="$stage/migrate.js"
 bun build apps/server/scripts/transition-managed-identity.ts --target=bun --outfile="$stage/transition-managed-identity.js"
 bun build apps/server/scripts/import-provider-state.ts --target=bun --external=@pointer/engine --outfile="$stage/import-provider-state.js"
+# The managed start of the container image: state folders, the UI archive, the migration, then server.js.
+bun build apps/server/scripts/managed-start.ts --target=bun --outfile="$stage/start.js"
 pnpm --filter @pointer/web build:embed
 cp -a apps/web/public/pointer-ui "$stage/ui"
 # A legacy deploy reads the registry's metadata of the engine's dependencies (pnpm 10.3x), which the store does not
@@ -101,7 +103,7 @@ rm -f -- "$temporary" "$output"
 tar --sort=name --format=posix --numeric-owner --owner=0 --group=0 \
   --mtime="@$source_epoch" --pax-option=delete=atime,delete=ctime \
   -C "$stage" -cf "$temporary" .
-tar -tf "$temporary" ./bun ./server.js ./migrate.js ./transition-managed-identity.js ./import-provider-state.js ./ui/manifest.json ./release-manifest.json >/dev/null
+tar -tf "$temporary" ./bun ./server.js ./start.js ./migrate.js ./transition-managed-identity.js ./import-provider-state.js ./ui/manifest.json ./release-manifest.json >/dev/null
 mv -- "$temporary" "$output"
 # The release's build contract: the same release-manifest.json, bound by product-release.json.
 install -m 0644 "$stage/release-manifest.json" "$output_dir/pointer-build-contract.json"
