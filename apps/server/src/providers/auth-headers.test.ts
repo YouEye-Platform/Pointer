@@ -31,7 +31,7 @@ describe("provider authentication headers", () => {
       Authorization: "Bearer api-key",
     });
     expect(providerAuthHeaders(
-      manifest({ auth: { type: "oauth-device-flow" } }),
+      manifest({ auth: { type: "oauth-pkce" } }),
       "access-token"
     )).toEqual({
       Authorization: "Bearer access-token",

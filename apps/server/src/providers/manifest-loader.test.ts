@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { loadHandler, loadManifests } from "./manifest-loader";
 
 describe("provider handler packaging", () => {
-  test.each(["codex", "google-gemini", "xai-grok"])(
+  test.each(["google-gemini", "opencode-go"])(
     "loads the repository-owned %s handler from the server bundle",
     async (handlerId) => {
       await expect(loadHandler(handlerId)).resolves.not.toBeNull();

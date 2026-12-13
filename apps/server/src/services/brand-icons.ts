@@ -11,8 +11,6 @@ interface ModelIdentity {
 
 const PROVIDER_ALIASES: Record<string, string> = {
   "google-gemini": "gemini",
-  "openai-codex": "openai",
-  "xai-grok": "grok",
   "x-ai": "xai",
   zai: "zhipu",
   "z-ai": "zhipu",

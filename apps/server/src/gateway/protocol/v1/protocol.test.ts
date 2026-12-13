@@ -300,7 +300,6 @@ describe("Gateway protocol core typing", () => {
       join(directory, "../../../services/anthropic-request.ts"),
       join(directory, "../../../services/responses-stream-consumer.ts"),
       join(directory, "../../../routes/proxy.ts"),
-      join(directory, "../../../../providers.d/_handlers/codex.ts"),
     ];
     const violations: string[] = [];
     for (const file of files) {

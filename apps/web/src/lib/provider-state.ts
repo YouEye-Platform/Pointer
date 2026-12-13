@@ -1,14 +1,14 @@
-export type ConnectionAccount = {
-  hasCredential?: boolean; isMain?: boolean; needsReauth?: boolean;
-  paused?: boolean;
-};
+import { accountStored, accountUsable, type ConnectionAccount } from "@pointer/contracts/offered-providers";
 
+export type { ConnectionAccount };
+
+/** A sign-in connection's state from its accounts; "Connected" exactly when one is usable (the server's rule too). */
 export function accountConnection(accounts: ConnectionAccount[]) {
-  const configured = accounts.filter(account => account.hasCredential);
+  const configured = accounts.filter(accountStored);
   if (!configured.length) return { setup: false, label: "Sign-in required" };
+  if (configured.some(accountUsable)) return { setup: true, label: "Connected" };
   if (configured.every(account => account.needsReauth)) return { setup: true, label: "Sign-in required" };
-  if (configured.every(account => account.paused || account.needsReauth)) return { setup: true, label: "Paused" };
-  return { setup: true, label: "Connected" };
+  return { setup: true, label: "Paused" };
 }
 
 /** How a connection label reads as state: connected is fine, paused/disabled is the owner's choice, the rest needs action. */

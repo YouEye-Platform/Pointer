@@ -17,7 +17,7 @@ export interface ProviderManifest {
     placeholder?: string;
   };
   auth: {
-    type: "bearer" | "header" | "query" | "oauth-device-flow" | "oauth-pkce" | "none";
+    type: "bearer" | "header" | "query" | "oauth-pkce" | "none";
     header?: string;
     keyPrefix?: string;
     clientId?: string;
@@ -248,20 +248,6 @@ export class OAuthCredentialRefreshError extends Error {
   }
 }
 
-export interface OAuthDeviceAuthorization {
-  deviceCode: string;
-  userCode: string;
-  verificationUri: string;
-  verificationUriComplete?: string;
-  expiresIn: number;
-  interval: number;
-}
-
-export type OAuthDevicePollResult =
-  | { status: "pending"; interval?: number }
-  | { status: "success"; credential: OAuthCredential }
-  | { status: "denied" | "expired"; error?: string };
-
 // Handler interface for complex provider logic
 // All methods are optional — defaults handle standard OpenAI-compatible behavior
 export interface IProviderHandler {
@@ -290,12 +276,7 @@ export interface IProviderHandler {
     credential?: OAuthCredential
   ): Promise<ProviderConnectionTestResult>;
 
-  // Generic OAuth device authorization lifecycle.
-  startDeviceAuthorization?(config: ProviderManifest): Promise<OAuthDeviceAuthorization>;
-  pollDeviceAuthorization?(
-    config: ProviderManifest,
-    deviceCode: string
-  ): Promise<OAuthDevicePollResult>;
+  // Renews a stored OAuth credential.
   refreshOAuthCredential?(
     config: ProviderManifest,
     credential: OAuthCredential

@@ -105,7 +105,7 @@ describe("provider gateway operations", () => {
 
   test("custom providers without an operation use their endpoints without inspecting auth", () => {
     const oauthChat = resolveProviderGatewayOperation(manifest({
-      auth: { type: "oauth-device-flow" },
+      auth: { type: "oauth-pkce" },
       endpoints: { chatCompletions: "/chat/completions" },
     }));
     expect(oauthChat.format).toBe("chat-completions");

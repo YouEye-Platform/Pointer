@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { createStandaloneApp } from "../app";
 import { db, schema } from "../db";
 import { signJwt } from "../middleware/auth";
-import { enginePool } from "../services/engine";
+import { enginePool, initialEngineConfig } from "../services/engine";
 import { drainUsageWrites } from "../services/usage-telemetry";
 import { MEDIA_BODY_LIMITS } from "./media";
 
@@ -132,10 +132,9 @@ check("media models: kinds listed, chat routes refuse them, a video job runs thr
     .toBe("Writer is a chat model; use /v1/chat/completions or /v1/responses");
   expect((await json(await call("/v1/images/generations", "POST", { model: "Film maker", prompt: "a lighthouse" }, key), 400)).error.message)
     .toBe("Film maker is a video model; use /v1/videos");
-  // The engine's ChatGPT connection is on, so image jobs go through it and a custom endpoint's image model is refused.
+  // Image jobs go only through a usable OpenAI API key, and this owner has none: a custom endpoint's image model is refused.
   expect((await json(await call("/v1/images/generations", "POST", { model: "Painter", prompt: "a lighthouse" }, key), 400)).error)
-    .toMatchObject({ code: "media_connection_unsupported",
-      message: "Image jobs go through the ChatGPT sign-in; add Painter from that connection to this group" });
+    .toMatchObject({ code: "media_connection_unsupported", message: "Image jobs need an OpenAI API key connection" });
   expect((await call("/v1/videos", "POST", { model: "studio/studio-video-1", prompt: "outside the group" }, key)).status).toBe(404);
   const form = new FormData();
   form.set("model", "whisper-1"); form.set("file", new Blob([new Uint8Array(16)], { type: "audio/wav" }), "a.wav");
@@ -170,7 +169,7 @@ check("media models: kinds listed, chat routes refuse them, a video job runs thr
     .toContainEqual([byId("studio-video-1").modelId, 200, "success", account!.id]);
 }, 120000);
 
-check("image and transcription jobs go through the ChatGPT sign-in: body relayed, user scoped, usage recorded", async () => {
+check("image and transcription jobs go through the OpenAI API key: body relayed, user scoped, usage recorded", async () => {
   const owner = `media-openai-${Date.now()}`;
   await db.insert(schema.users).values({ id: owner, kind: "local", email: `${owner}@example.test`,
     name: "Media fixture", passwordHash: "fixture-not-used-for-login", role: "user" }).onConflictDoNothing();
@@ -185,25 +184,48 @@ check("image and transcription jobs go through the ChatGPT sign-in: body relayed
     if (response.status !== expected) throw new Error(`Expected ${expected}, received ${response.status}: ${JSON.stringify(payload)}`);
     return payload;
   };
+  // A stand-in for the OpenAI API that only lists models; the jobs themselves are answered below.
+  const openai = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: request => new URL(request.url).pathname === "/v1/models"
+    ? Response.json({ data: [{ id: "gpt-5.5" }] }) : new Response("not served", { status: 404 }) });
 
-  // The engine's ChatGPT connection (`openai`) is there on every instance; image and
-  // transcription models are added to it as custom models.
-  for (const modelId of ["gpt-image-1", "whisper-1"])
-    await json(await call("/api/connections/custom-models", "POST", { provider: "openai", modelId }), 201);
-  await json(await call("/api/connections/sync", "POST", {}), 200);
-  const [account] = await db.select().from(schema.providerAccounts).where(and(eq(schema.providerAccounts.userId, owner), eq(schema.providerAccounts.engineProvider, "openai")));
+  try {
+    // The engine's ChatGPT connection (`openai`) is there on every instance but is not offered and never usable:
+    // a custom model on it is refused, and it gets no account models.
+    expect((await call("/api/connections/custom-models", "POST", { provider: "openai", modelId: "gpt-image-1" })).status).toBe(403);
+    await json(await call("/api/connections/sync", "POST", {}), 200);
+    const signIn = await db.select({ id: schema.providerAccountModels.id }).from(schema.providerAccountModels)
+      .innerJoin(schema.providerAccounts, eq(schema.providerAccounts.id, schema.providerAccountModels.providerAccountId))
+      .where(and(eq(schema.providerAccounts.userId, owner), eq(schema.providerAccounts.engineProvider, "openai")));
+    expect(signIn).toEqual([]);
+
+    // An OpenAI API key: image and transcription models are added to it as custom models.
+    await json(await call("/api/connections/providers", "POST", { name: "openai-apikey",
+      provider: { adapter: "openai-responses", baseUrl: `http://127.0.0.1:${openai.port}/v1`, apiKey: "fixture-openai-key", allowPrivateNetwork: true } }), 200);
+    for (const modelId of ["gpt-image-1", "whisper-1"])
+      await json(await call("/api/connections/custom-models", "POST", { provider: "openai-apikey", modelId }), 201);
+    await json(await call("/api/connections/sync", "POST", {}), 200);
+    // The sync made the key the engine's default and turned ChatGPT off, so the engine sends these jobs through the key.
+    // (Pointer's own list leaves ChatGPT out, so this asks the engine itself.)
+    const rows = await (await enginePool.run(owner, initialEngineConfig, engine => engine.management("/api/providers")))
+      .json() as { name: string; disabled?: boolean }[];
+    expect(rows.find(row => row.name === "openai")?.disabled).toBe(true);
+    expect((await json(await call("/api/connections/providers"), 200) as { name: string }[]).map(row => row.name)).toContain("openai-apikey");
+  } finally {
+    await openai.stop(true);
+  }
+  const [account] = await db.select().from(schema.providerAccounts).where(and(eq(schema.providerAccounts.userId, owner), eq(schema.providerAccounts.engineProvider, "openai-apikey")));
   const models = await db.select().from(schema.providerModels).where(eq(schema.providerModels.providerId, account!.providerId));
   const byId = (id: string) => models.find(row => row.providerModelId === id)!;
   expect([byId("gpt-image-1"), byId("whisper-1")].map(row => (row.rawMetadata as { kind?: string }).kind)).toEqual(["image", "speech"]);
-  const group = await json(await call("/api/groups", "POST", { name: "Sign-in media" }), 201);
+  const group = await json(await call("/api/groups", "POST", { name: "Key media" }), 201);
   for (const [id, alias] of [["gpt-image-1", "Painter"], ["whisper-1", "Listener"]] as const)
     await json(await call(`/api/groups/${group.id}/entries`, "POST", { catalogEntityId: byId(id).catalogEntityId,
       providerModelKey: byId(id).id, providerAccountId: account!.id, alias }), 201);
-  const instance = await json(await call("/api/instances", "POST", { name: "Sign-in media app", modelGroupId: group.id }), 201);
+  const instance = await json(await call("/api/instances", "POST", { name: "Key media app", modelGroupId: group.id }), 201);
   const key = (await json(await call("/api/keys", "POST", { instanceId: instance.id }), 201)).key as string;
 
-  // No ChatGPT account can sign in here, so the engine call itself is a stand-in that
-  // keeps what Pointer sends and answers as the provider would.
+  // The key is a stand-in, so the engine call itself is one too: it keeps what Pointer sends and answers as the
+  // provider would.
   const sent: { path: string; body: unknown; contentType: string | null }[] = [];
   const run = spyOn(enginePool, "run").mockImplementation(async (_owner, _config, action) => action({
     inference: async (path: string, init: RequestInit = {}) => {

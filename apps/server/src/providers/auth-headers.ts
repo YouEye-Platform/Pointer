@@ -17,7 +17,6 @@ export function providerAuthHeaders(
   }
   if (
     authType === "bearer"
-    || authType === "oauth-device-flow"
     || authType === "oauth-pkce"
   ) {
     return {

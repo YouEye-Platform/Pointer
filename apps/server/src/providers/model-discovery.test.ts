@@ -422,7 +422,7 @@ describe("built-in provider discovery contracts", () => {
       candidate,
     ]));
 
-    expect(manifests).toHaveLength(20);
+    expect(manifests).toHaveLength(18);
     expect(byId.get("opencode-go")).toMatchObject({handler:"opencode-go",baseUrl:"https://opencode.ai/zen/go/v1"});
     for (const id of [
       "custom-openai-compatible",

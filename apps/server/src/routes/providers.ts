@@ -1,13 +1,12 @@
 import { Hono } from "hono";
 import { nanoid } from "nanoid";
 import { db, schema } from "../db";
-import { eq, and, desc, isNotNull, lte, sql } from "drizzle-orm";
+import { eq, and, desc, isNotNull, sql } from "drizzle-orm";
 import { authMiddleware, type AuthUser } from "../middleware/auth";
-import { decrypt, encrypt } from "../services/encryption";
+import { encrypt } from "../services/encryption";
 import { registry } from "../providers/registry";
 import { syncProviderModels } from "../services/model-sync";
 import { refreshProviderAccount, refreshProviderBalance } from "../services/provider-operations";
-import { replaceProviderOAuthCredential } from "../services/provider-credentials";
 import { resolveProviderIconKey } from "../services/brand-icons";
 import { deleteProviderAndReconcileCatalog } from "../services/catalog-reconciliation";
 import { parseDocument } from "yaml";
@@ -61,11 +60,6 @@ app.get("/manifests", async (c) => {
         type: m.auth.type,
         keyPrefix: m.auth.keyPrefix,
         connectLabel: m.auth.connectLabel,
-        deviceFlowSupported: Boolean(
-          m.auth.type === "oauth-device-flow"
-          && registry.getProvider(m.id)?.handler?.startDeviceAuthorization
-          && registry.getProvider(m.id)?.handler?.pollDeviceAuthorization
-        ),
       } : undefined,
       hasDiscovery: !!m.models?.discovery?.enabled,
       staticModelCount: m.models?.static?.length || 0,
@@ -85,7 +79,7 @@ app.post("/from-manifest", async (c) => {
   if (!manifest) return c.json({ error: `Manifest '${manifestId}' not found` }, 404);
 
   // OAuth providers don't need a key upfront
-  const isOAuth = manifest.auth?.type === "oauth-device-flow" || manifest.auth?.type === "oauth-pkce";
+  const isOAuth = manifest.auth?.type === "oauth-pkce";
   if (!isOAuth && !apiKey) {
     return c.json({ error: "apiKey is required" }, 400);
   }
@@ -225,209 +219,6 @@ app.post("/import", async (c) => {
   return c.json({ id }, 201);
 });
 
-// ── Generic OAuth device authorization ───────────────────────
-
-// POST /api/providers/:id/oauth/device/start
-app.post("/:id/oauth/device/start", async (c) => {
-  const user = c.get("user");
-  const providerId = c.req.param("id");
-  const body: { providerAccountId?: string } = await c.req.json<{ providerAccountId?: string }>().catch(() => ({}));
-  const owned = await resolveOwnedAccount(user.id, providerId, body.providerAccountId);
-  if ("error" in owned) return c.json({ error: owned.error, code: owned.code }, owned.status);
-  const providerAccountId = owned.account.id;
-  const resolved = registry.getProvider(providerId);
-  if (!resolved) return c.json({ error: "Provider not found" }, 404);
-  if (
-    resolved.manifest.auth.type !== "oauth-device-flow"
-    || !resolved.handler?.startDeviceAuthorization
-    || !resolved.handler.pollDeviceAuthorization
-  ) {
-    return c.json({ error: "Provider does not support device authorization" }, 400);
-  }
-
-  try {
-    const authorization = await resolved.handler.startDeviceAuthorization(
-      resolved.manifest
-    );
-    const now = Date.now();
-    const id = `oauth_${nanoid()}`;
-
-    await db.transaction(async (tx) => {
-      await tx
-        .delete(schema.providerOAuthDeviceFlows)
-        .where(and(
-          eq(schema.providerOAuthDeviceFlows.userId, user.id),
-          eq(schema.providerOAuthDeviceFlows.providerId, providerId),
-          eq(schema.providerOAuthDeviceFlows.providerAccountId, providerAccountId)
-        ));
-      await tx.insert(schema.providerOAuthDeviceFlows).values({
-        id,
-        userId: user.id,
-        providerId,
-        providerAccountId,
-        deviceCodeEncrypted: encrypt(authorization.deviceCode),
-        userCode: authorization.userCode,
-        verificationUri: authorization.verificationUri,
-        verificationUriComplete: authorization.verificationUriComplete,
-        intervalSeconds: authorization.interval,
-        nextPollAt: new Date(now + authorization.interval * 1000),
-        expiresAt: new Date(now + authorization.expiresIn * 1000),
-      });
-    });
-
-    return c.json({
-      flowId: id,
-      userCode: authorization.userCode,
-      verificationUri: authorization.verificationUri,
-      verificationUriComplete: authorization.verificationUriComplete ?? null,
-      interval: authorization.interval,
-      expiresAt: new Date(now + authorization.expiresIn * 1000).toISOString(),
-    }, 201);
-  } catch (error) {
-    console.warn(
-      `[oauth] Device authorization start failed for ${providerId}:`,
-      error instanceof Error ? error.message : "unknown error"
-    );
-    return c.json({ error: "Unable to start device authorization" }, 502);
-  }
-});
-
-// POST /api/providers/:id/oauth/device/:flowId/poll
-app.post("/:id/oauth/device/:flowId/poll", async (c) => {
-  const user = c.get("user");
-  const providerId = c.req.param("id");
-  const flowId = c.req.param("flowId");
-  const [flow] = await db
-    .select()
-    .from(schema.providerOAuthDeviceFlows)
-    .where(and(
-      eq(schema.providerOAuthDeviceFlows.id, flowId),
-      eq(schema.providerOAuthDeviceFlows.userId, user.id),
-      eq(schema.providerOAuthDeviceFlows.providerId, providerId)
-    ))
-    .limit(1);
-  if (!flow) return c.json({ error: "Authorization flow not found" }, 404);
-
-  const now = Date.now();
-  if (flow.expiresAt.getTime() <= now || flow.status === "expired") {
-    await db
-      .update(schema.providerOAuthDeviceFlows)
-      .set({ status: "expired", errorCode: "expired", updatedAt: new Date() })
-      .where(eq(schema.providerOAuthDeviceFlows.id, flow.id));
-    return c.json({ status: "expired" });
-  }
-  if (flow.status === "denied") return c.json({ status: "denied" });
-  if (flow.nextPollAt.getTime() > now) {
-    return c.json({
-      status: "pending",
-      retryAfter: Math.max(1, Math.ceil((flow.nextPollAt.getTime() - now) / 1000)),
-    }, 202);
-  }
-
-  const resolved = registry.getProvider(providerId);
-  if (!resolved?.handler?.pollDeviceAuthorization) {
-    return c.json({ error: "Provider does not support device authorization" }, 400);
-  }
-
-  try {
-    const [claimed] = await db
-      .update(schema.providerOAuthDeviceFlows)
-      .set({
-        nextPollAt: new Date(now + flow.intervalSeconds * 1000),
-        updatedAt: new Date(),
-      })
-      .where(and(
-        eq(schema.providerOAuthDeviceFlows.id, flow.id),
-        eq(schema.providerOAuthDeviceFlows.userId, user.id),
-        eq(schema.providerOAuthDeviceFlows.providerId, providerId),
-        eq(schema.providerOAuthDeviceFlows.status, "pending"),
-        lte(schema.providerOAuthDeviceFlows.nextPollAt, new Date(now))
-      ))
-      .returning({ id: schema.providerOAuthDeviceFlows.id });
-    if (!claimed) {
-      return c.json({
-        status: "pending",
-        retryAfter: flow.intervalSeconds,
-      }, 202);
-    }
-
-    const result = await resolved.handler.pollDeviceAuthorization(
-      resolved.manifest,
-      decrypt(flow.deviceCodeEncrypted)
-    );
-    if (result.status === "pending") {
-      const interval = Math.max(
-        flow.intervalSeconds,
-        result.interval ?? flow.intervalSeconds
-      );
-      await db
-        .update(schema.providerOAuthDeviceFlows)
-        .set({
-          intervalSeconds: interval,
-          nextPollAt: new Date(Date.now() + interval * 1000),
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.providerOAuthDeviceFlows.id, flow.id));
-      return c.json({ status: "pending", retryAfter: interval }, 202);
-    }
-    if (result.status !== "success") {
-      await db
-        .update(schema.providerOAuthDeviceFlows)
-        .set({
-          status: result.status,
-          errorCode: result.status,
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.providerOAuthDeviceFlows.id, flow.id));
-      return c.json({ status: result.status });
-    }
-
-    const oauthIssuer = resolved.manifest.auth.issuer;
-    const oauthClientId = resolved.manifest.auth.clientId;
-    if (!oauthIssuer || !oauthClientId) {
-      throw new Error("Provider OAuth metadata is incomplete");
-    }
-    const credentialId = await replaceProviderOAuthCredential({
-      userId: user.id,
-      providerId,
-      providerAccountId: flow.providerAccountId,
-      credential: result.credential,
-      issuer: oauthIssuer,
-      clientId: oauthClientId,
-      label: `${resolved.manifest.name} OAuth`,
-      deviceFlowId: flow.id,
-    });
-
-    syncProviderModels(providerId, user.id, flow.providerAccountId ?? undefined).catch((error) =>
-      console.error(`[sync] OAuth model sync for ${providerId} failed:`, error)
-    );
-    refreshProviderAccount(user.id, providerId, flow.providerAccountId).catch((error) =>
-      console.error(`[account] OAuth account refresh for ${providerId} failed:`, error)
-    );
-
-    return c.json({ status: "connected", credentialId });
-  } catch (error) {
-    console.warn(
-      `[oauth] Device authorization poll failed for ${providerId}:`,
-      error instanceof Error ? error.message : "unknown error"
-    );
-    return c.json({ error: "Unable to complete device authorization" }, 502);
-  }
-});
-
-// DELETE /api/providers/:id/oauth/device/:flowId
-app.delete("/:id/oauth/device/:flowId", async (c) => {
-  const user = c.get("user");
-  await db
-    .delete(schema.providerOAuthDeviceFlows)
-    .where(and(
-      eq(schema.providerOAuthDeviceFlows.id, c.req.param("flowId")),
-      eq(schema.providerOAuthDeviceFlows.userId, user.id),
-      eq(schema.providerOAuthDeviceFlows.providerId, c.req.param("id"))
-    ));
-  return c.json({ cancelled: true });
-});
-
 // ── Provider CRUD ────────────────────────────────────────────
 
 // GET /api/providers — list all active providers with status
@@ -515,17 +306,13 @@ app.get("/:id", async (c) => {
     auth: {
       type: provider.authType,
       connectLabel: registry.getProvider(provider.id)?.manifest.auth.connectLabel ?? null,
-      deviceFlowSupported: Boolean(
-        registry.getProvider(provider.id)?.handler?.startDeviceAuthorization
-        && registry.getProvider(provider.id)?.handler?.pollDeviceAuthorization
-      ),
     },
     keyStatus: key ? {
       configured: true,
       id: key.id,
       label: key.label,
       createdAt: key.createdAt,
-      credentialType: provider.authType === "oauth-device-flow" ? "oauth2" : "api_key",
+      credentialType: provider.authType === "oauth-pkce" ? "oauth2" : "api_key",
     } : { configured: false },
     operations: {
       balance: { supported: Boolean(provider.balanceEndpoint), value: operational?.balance === null || operational?.balance === undefined ? null : Number(operational.balance), status: operational?.balanceStatus ?? "never_synced", error: operational?.balanceError ?? null, updatedAt: operational?.balanceUpdatedAt ?? null },

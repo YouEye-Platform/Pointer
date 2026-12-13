@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
+import { nanoid } from "nanoid";
 import { db, schema } from "../db";
 import { signJwt } from "../middleware/auth";
 import { assertCatalogPostgresTestDatabase } from "../services/catalog-postgres-test-safety";
@@ -9,8 +10,20 @@ import providerRoutes from "./providers";
 import testModelRoutes from "./test-model";
 import { encrypt, decrypt } from "../services/encryption";
 import { registry } from "../providers/registry";
-import { parseProviderCredential } from "../services/provider-credential-codec";
-import { replaceProviderOAuthCredential } from "../services/provider-credentials";
+import { parseProviderCredential, serializeOAuthCredential } from "../services/provider-credential-codec";
+import type { OAuthCredential } from "../providers/types";
+
+/** Stores an OAuth credential for one provider account in place of its key, as a sign-in did. */
+async function replaceProviderOAuthCredential(input: { userId: string; providerId: string; providerAccountId: string;
+  credential: OAuthCredential; issuer: string; clientId: string; label: string }) {
+  await db.transaction(async (tx) => {
+    await tx.delete(schema.providerKeys).where(and(eq(schema.providerKeys.userId, input.userId),
+      eq(schema.providerKeys.providerId, input.providerId), eq(schema.providerKeys.providerAccountId, input.providerAccountId)));
+    await tx.insert(schema.providerKeys).values({ id: nanoid(), userId: input.userId, providerId: input.providerId,
+      providerAccountId: input.providerAccountId, label: input.label,
+      apiKeyEncrypted: encrypt(serializeOAuthCredential(input.credential, input.issuer, input.clientId)) });
+  });
+}
 
 const enabled = process.env.CATALOG_POSTGRES_TEST === "1";
 const prefix = "provider-current-inventory-test";

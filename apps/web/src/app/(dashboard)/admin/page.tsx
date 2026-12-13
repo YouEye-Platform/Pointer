@@ -36,7 +36,7 @@ const SETTINGS = [
   { key: "source_refresh_hours", text: "Benchmark refresh (hours)", hint: "How often benchmark and model data is fetched again." },
   { key: "balance_refresh_minutes", text: "Balance check (minutes)", hint: "How often provider balances and quotas are read." },
   { key: "usage_retention_days", text: "Usage history (days)", hint: "How long request records are kept for the overview." },
-  { key: "catalog_diagnostic_days", text: "Catalog diagnostics (days)", hint: "How long failed catalog runs are kept for checking." },
+  { key: "catalog_diagnostic_days", text: "Catalog diagnostics (days)", hint: "How long failed catalog runs are kept for checking. Replaced catalog downloads are kept for one day." },
 ];
 const PROVIDER_STATUS: Record<string, string> = { active: "Active", disabled: "Disabled" };
 const ROLE: Record<string, string> = { admin: "Admin", user: "User" };

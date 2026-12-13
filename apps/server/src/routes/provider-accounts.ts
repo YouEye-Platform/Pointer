@@ -63,7 +63,9 @@ app.get("/", async (c) => {
     isBuiltin: schema.providers.isBuiltin,
     manifestPath: schema.providers.manifestPath,
     engineProvider: schema.providerAccounts.engineProvider,
-    credentialConfigured: sql<boolean>`(${schema.providerKeys.id} is not null or ${schema.providerAccounts.engineProvider} is not null)`,
+    // An engine connection counts once it is usable: the catalog sync gives only usable connections models.
+    credentialConfigured: sql<boolean>`(${schema.providerKeys.id} is not null or (${schema.providerAccounts.engineProvider} is not null
+      and exists (select 1 from ${schema.providerAccountModels} where ${schema.providerAccountModels.providerAccountId} = ${schema.providerAccounts.id})))`,
   }).from(schema.providerAccounts)
     .innerJoin(schema.providers, eq(schema.providers.id, schema.providerAccounts.providerId))
     .leftJoin(schema.providerKeys, eq(schema.providerKeys.providerAccountId, schema.providerAccounts.id))

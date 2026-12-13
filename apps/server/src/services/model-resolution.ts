@@ -24,6 +24,9 @@ export type ModelEntry = {
   /** What the model makes; only chat models serve the chat protocols and the group aliases. */
   kind: ModelKind;
   combo?: { id: string; strategy: "failover" | "round-robin"; targets: Array<{ route: ModelEntry; weight: number }> };
+  /** False when no connection serves the route now (its connection was removed, turned off or no longer offers
+   *  the model): it is not listed to apps, and a request names its connection as unavailable. */
+  live?: boolean;
   catalogEntityId: string | null;
   nativeFormat: "chat-completions" | "messages" | "responses" | "google-generate-content" | null;
   nativeEndpoint: string | null;
@@ -468,11 +471,21 @@ export async function buildInstanceModelIndex(instanceId: string): Promise<Insta
   const accountIds = [...new Set([...groupEntries, ...allInstanceModels]
     .map(row => row.providerAccountId).filter((id): id is string => Boolean(id)))];
   const accountOverrides = new Map<string, { tools?: boolean; observedAt: string }>();
+  const liveRoutes = new Set<string>();
   const accountEvidence = new Map<string, { rawMetadata: unknown; discoveredAt: Date | null }>();
   if (accountIds.length) {
-    const accounts = await db.select({ id: schema.providerAccounts.id, overrides: schema.providerAccounts.capabilityOverrides, updatedAt: schema.providerAccounts.updatedAt })
+    const accounts = await db.select({ id: schema.providerAccounts.id, overrides: schema.providerAccounts.capabilityOverrides, updatedAt: schema.providerAccounts.updatedAt,
+      status: schema.providerAccounts.status, engineProvider: schema.providerAccounts.engineProvider })
       .from(schema.providerAccounts).where(inArray(schema.providerAccounts.id, accountIds));
     for (const account of accounts) accountOverrides.set(account.id, { ...account.overrides, observedAt: account.updatedAt.toISOString() });
+    // The rule of `authorizedTargets` (routes/inference.ts): an active engine connection still offering the model.
+    const live = accounts.filter(account => account.status === "active" && account.engineProvider).map(account => account.id);
+    if (live.length) for (const row of await db.select({ accountId: schema.providerAccountModels.providerAccountId,
+      providerId: schema.providerModels.providerId, providerModelId: schema.providerModels.providerModelId })
+      .from(schema.providerAccountModels)
+      .innerJoin(schema.providerModels, eq(schema.providerModels.id, schema.providerAccountModels.providerModelId))
+      .where(inArray(schema.providerAccountModels.providerAccountId, live)))
+      liveRoutes.add(modelRouteIdentity(row.providerModelId, row.providerId, row.accountId));
     const evidence = await db.select({ accountId: schema.providerAccountModels.providerAccountId,
       modelId: schema.providerAccountModels.providerModelId, rawMetadata: schema.providerAccountModels.rawMetadata,
       discoveredAt: schema.providerAccountModels.discoveredAt })
@@ -507,6 +520,7 @@ export async function buildInstanceModelIndex(instanceId: string): Promise<Insta
       providerId,
       providerAccountId: providerAccountId ?? null,
       providerModelId: pm?.providerModelId || modelId,
+      live: Boolean(providerAccountId && liveRoutes.has(modelRouteIdentity(pm?.providerModelId || modelId, providerId, providerAccountId))),
       engineSelector: typeof (raw as { engineSelector?: unknown } | null)?.engineSelector === "string"
         ? (raw as { engineSelector: string }).engineSelector : null,
       kind: storedModelKind(raw),
@@ -562,7 +576,7 @@ export async function buildInstanceModelIndex(instanceId: string): Promise<Insta
       const name = normalizeModelLookupKey(combo.name);
       if (index.routesByName.has(name) || isReservedModelAlias(combo.name)) continue;
       const id = groupComboId(inst.userId, inst.modelGroupId, combo.name);
-      const entry: ModelEntry = { ...valid[0]!.route, displayName: combo.name,
+      const entry: ModelEntry = { ...valid[0]!.route, displayName: combo.name, live: valid.some(target => target.route.live !== false),
         modelId: `combo/${id}`, catalogEntityId: null, engineSelector: `combo/${id}`,
         combo: { id, strategy: combo.strategy, targets: valid },
         contextWindow: valid.every(target => target.route.contextWindow !== null) ? Math.min(...valid.map(target => target.route.contextWindow!)) : null,
@@ -719,8 +733,9 @@ export async function resolveModel(
   return null;
 }
 
+/** The models an app key may use and that a connection serves now (a route whose connection is gone is not listed). */
 export async function listModelsForApiKey(apiKey: ApiKeyContext["apiKey"]): Promise<ModelEntry[]> {
   const index = await getInstanceModelIndex(apiKey.instanceId);
   if (!index) return [];
-  return index.advertisedModels.filter((entry) => isModelAllowed(apiKey.allowedModels, entry.modelId));
+  return index.advertisedModels.filter((entry) => entry.live !== false && isModelAllowed(apiKey.allowedModels, entry.modelId));
 }

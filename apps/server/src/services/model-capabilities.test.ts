@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { loadManifests } from "../providers/manifest-loader";
 import type { ProviderManifest } from "../providers/types";
 import { resolveDiscoveredModelCapabilities } from "./model-capabilities";
 
@@ -9,11 +8,11 @@ function manifest(
   >
 ): ProviderManifest {
   return {
-    id: "subscription-provider",
-    name: "Subscription Provider",
+    id: "example-provider",
+    name: "Example Provider",
     type: "openai-compatible",
     baseUrl: "https://provider.example.test/v1",
-    auth: { type: "oauth-device-flow" },
+    auth: { type: "bearer" },
     models: { capabilityFallbacks },
   };
 }
@@ -104,16 +103,5 @@ describe("discovered model capability fallbacks", () => {
       supportsVision: false,
       supportsStreaming: true,
     });
-  });
-
-  test("declares the documented Grok 4.5 vision fallback in its manifest", async () => {
-    const grok = (await loadManifests()).find(
-      (candidate) => candidate.id === "xai-grok"
-    );
-
-    expect(grok).toBeDefined();
-    expect(
-      resolveDiscoveredModelCapabilities({}, grok!, "grok-4.5").supportsVision
-    ).toBe(true);
   });
 });

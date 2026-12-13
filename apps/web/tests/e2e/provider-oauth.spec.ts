@@ -19,18 +19,18 @@ async function mockProviderSignIn(page: Page) {
     }
     if (url.pathname === "/api/connections/provider-presets") {
       return json({ providers: [
-        { id: "xai", label: "Grok", adapter: "openai-responses", baseUrl: "", auth: "oauth", oauthProvider: "xai" },
+        { id: "orcarouter-oauth", label: "OrcaRouter - Auth", adapter: "openai-chat", baseUrl: "", auth: "oauth", oauthProvider: "orcarouter-oauth" },
         { id: "openrouter", label: "OpenRouter", adapter: "openai-chat", baseUrl: "https://openrouter.example.test/v1", auth: "key" },
       ] });
     }
-    if (url.pathname === "/api/connections/oauth/providers") return json({ providers: ["xai"] });
+    if (url.pathname === "/api/connections/oauth/providers") return json({ providers: ["orcarouter-oauth"] });
     if (url.pathname === "/api/connections/providers" && request.method() === "GET") {
       return json(connected
-        ? [{ name: "xai", adapter: "openai-responses", baseUrl: "", hasApiKey: false, authMode: "oauth", disabled: false, connection: { setup: true, label: "Connected" } }]
+        ? [{ name: "orcarouter-oauth", adapter: "openai-chat", baseUrl: "", hasApiKey: false, authMode: "oauth", disabled: false, connection: { setup: true, label: "Connected" } }]
         : []);
     }
     if (url.pathname === "/api/connections/models") {
-      return json(connected ? [{ provider: "xai", id: "grok-code", namespaced: "xai/grok-code", displayName: "Grok Code" }] : []);
+      return json(connected ? [{ provider: "orcarouter-oauth", id: "orca-chat", namespaced: "orcarouter-oauth/orca-chat", displayName: "Orca Chat" }] : []);
     }
     if (url.pathname === "/api/connections/oauth/login" && request.method() === "POST") {
       loginBody = request.postDataJSON();
@@ -44,7 +44,7 @@ async function mockProviderSignIn(page: Page) {
     if (url.pathname === "/api/connections/oauth/login/cancel") return json({ ok: true });
     if (url.pathname === "/api/connections/sync" && request.method() === "POST") return json({ connections: 1, models: 1 });
     if (url.pathname === "/api/connections/oauth/accounts") {
-      return json({ accounts: connected ? [{ id: "grok-account", email: "owner@example.test", plan: "GrokPro", hasCredential: true }] : [] });
+      return json({ accounts: connected ? [{ id: "orca-account", email: "owner@example.test", hasCredential: true }] : [] });
     }
     if (url.pathname === "/api/connections/pool/settings") return json({ kind: "oauth", supported: [], strategy: "quota" });
     if (url.pathname === "/api/connections/provider-quotas") return json({ reports: [] });
@@ -62,19 +62,19 @@ async function mockProviderSignIn(page: Page) {
   };
 }
 
-test("adds and connects a subscription by signing in, without collecting a key", async ({
+test("connects a provider by signing in, without collecting a key", async ({
   page,
 }) => {
   const fixture = await mockProviderSignIn(page);
 
   await page.goto("/providers");
   const subscriptions = page.getByRole("region", { name: "Sign in with your account" });
-  await subscriptions.getByRole("link", { name: /Grok/ }).click();
-  await expect(page).toHaveURL(/\/providers\/xai$/);
+  await subscriptions.getByRole("link", { name: /OrcaRouter/ }).click();
+  await expect(page).toHaveURL(/\/providers\/orcarouter-oauth$/);
 
   await expect(page.getByLabel(/API key/)).toHaveCount(0);
   await page.getByRole("button", { name: "Connect account", exact: true }).click();
-  expect(fixture.loginBody()).toEqual({ provider: "xai", addAccount: true, openBrowser: false });
+  expect(fixture.loginBody()).toEqual({ provider: "orcarouter-oauth", addAccount: true, openBrowser: false });
 
   await expect(page.getByText("ABCD-EFGH", { exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "Open sign-in page" })).toHaveAttribute(
@@ -87,7 +87,7 @@ test("adds and connects a subscription by signing in, without collecting a key",
   await expect(page.getByRole("status").filter({ hasText: "Models refreshed" })).toBeVisible();
   await expect(page.getByText("Connected", { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("region", { name: "Accounts" })).toContainText("owner@example.test");
-  await expect(page.getByText("Grok Code")).toBeVisible();
+  await expect(page.getByText("Orca Chat")).toBeVisible();
   expect(fixture.statusChecks()).toBeGreaterThanOrEqual(2);
   await expect(page.getByText(/access-token|refresh-token|fixture-jwt/)).toHaveCount(0);
 
@@ -97,7 +97,7 @@ test("adds and connects a subscription by signing in, without collecting a key",
   });
 });
 
-test("an Antigravity account that needs signing in again shows the warning to tick, without opening anything", async ({
+test("an account that needs signing in again signs in again at once", async ({
   page,
 }) => {
   let loginBody: unknown = null;
@@ -111,16 +111,16 @@ test("an Antigravity account that needs signing in again shows the warning to ti
     if (url.pathname === "/api/auth/me") return json({ id: "admin", email: "admin@example.test", name: "Admin", role: "admin" });
     if (url.pathname === "/api/connections/provider-presets") {
       return json({ providers: [
-        { id: "google-antigravity", label: "Google Antigravity", adapter: "openai-responses", baseUrl: "", auth: "oauth", oauthProvider: "google-antigravity" },
+        { id: "orcarouter-oauth", label: "OrcaRouter - Auth", adapter: "openai-chat", baseUrl: "", auth: "oauth", oauthProvider: "orcarouter-oauth" },
       ] });
     }
-    if (url.pathname === "/api/connections/oauth/providers") return json({ providers: ["google-antigravity"] });
+    if (url.pathname === "/api/connections/oauth/providers") return json({ providers: ["orcarouter-oauth"] });
     if (url.pathname === "/api/connections/providers" && request.method() === "GET") {
-      return json([{ name: "google-antigravity", adapter: "openai-responses", baseUrl: "", hasApiKey: false, authMode: "oauth", disabled: false, connection: { setup: true, label: "Sign-in required" } }]);
+      return json([{ name: "orcarouter-oauth", adapter: "openai-chat", baseUrl: "", hasApiKey: false, authMode: "oauth", disabled: false }]);
     }
     if (url.pathname === "/api/connections/models") return json([]);
     if (url.pathname === "/api/connections/oauth/accounts") {
-      return json({ accounts: [{ id: "ag-account", email: "spare@example.test", hasCredential: true, needsReauth: true }] });
+      return json({ accounts: [{ id: "orca-account", email: "spare@example.test", hasCredential: true, needsReauth: true }] });
     }
     if (url.pathname === "/api/connections/oauth/login" && request.method() === "POST") {
       loginBody = request.postDataJSON();
@@ -133,19 +133,34 @@ test("an Antigravity account that needs signing in again shows the warning to ti
     return route.fulfill({ status: 404, json: { error: `Unhandled fixture route: ${request.method()} ${url.pathname}` } });
   });
 
-  await page.goto("/providers/google-antigravity");
+  await page.goto("/providers/orcarouter-oauth");
   const accounts = page.getByRole("region", { name: "Accounts" });
   await expect(accounts).toContainText("spare@example.test");
-  const warning = accounts.getByRole("note").filter({ hasText: "Google may disable a Google account" });
-  await expect(warning).toBeVisible();
-  // "Add another account" stays closed: the warning is not only in there.
-  await expect(accounts.locator("details.add-another")).not.toHaveAttribute("open", "");
-
+  await expect(page.getByRole("note")).toHaveCount(0);
   await accounts.getByRole("button", { name: "Sign in again" }).first().click();
-  await expect(page.getByRole("alert").filter({ hasText: "Read the warning about Google Antigravity" })).toBeVisible();
-  expect(loginBody).toBeNull();
+  await expect.poll(() => loginBody).toEqual({ provider: "orcarouter-oauth", accountId: "orca-account", reauth: true, addAccount: true, openBrowser: false });
+});
 
-  await warning.getByLabel("I understand that Google may disable this account").check();
-  await accounts.getByRole("button", { name: "Sign in again" }).first().click();
-  await expect.poll(() => loginBody).toMatchObject({ provider: "google-antigravity", accountId: "ag-account", reauth: true, acknowledgeAntigravityRisk: true });
+test("with no sign-in offered, the list has no sign-in group", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("pointer_token", "fixture-jwt");
+  });
+  await page.route("**/api/**", async (route: Route) => {
+    const url = new URL(route.request().url());
+    const json = (body: unknown) => route.fulfill({ json: body });
+    if (url.pathname === "/api/auth/me") return json({ id: "admin", email: "admin@example.test", name: "Admin", role: "admin" });
+    if (url.pathname === "/api/connections/provider-presets") {
+      return json({ providers: [
+        { id: "openrouter", label: "OpenRouter", adapter: "openai-chat", baseUrl: "https://openrouter.example.test/v1", auth: "key" },
+        { id: "ollama", label: "Ollama (local)", adapter: "openai-chat", baseUrl: "http://127.0.0.1:11434/v1", auth: "local" },
+      ] });
+    }
+    if (url.pathname === "/api/connections/oauth/providers") return json({ providers: [] });
+    if (url.pathname === "/api/connections/providers" || url.pathname === "/api/connections/models") return json([]);
+    return route.fulfill({ status: 404, json: { error: `Unhandled fixture route: ${url.pathname}` } });
+  });
+  await page.goto("/providers");
+  await expect(page.getByRole("region", { name: "Connect with an API key" })).toContainText("OpenRouter");
+  await expect(page.getByRole("region", { name: "On your network" })).toContainText("Ollama");
+  await expect(page.getByRole("region", { name: "Sign in with your account" })).toHaveCount(0);
 });

@@ -24,7 +24,6 @@ const mount = (id: string, navigation?: "host") => createPointerUI({ React, crea
     if (fixtureResponse) return fixtureResponse;
     if (path === "/api/connections/providers" || path === "/api/connections/models" || path === "/api/groups") return Response.json([]);
     if (path === "/api/connections/oauth/providers") return Response.json({ providers: [] });
-    if (path === "/api/connections/codex-auth/accounts") return Response.json({ accounts: [] });
     if (path === "/api/connections/provider-presets") return Response.json({ providers: [] });
     return Response.json({ error: "Unexpected fixture path" }, { status: 404 });
   },

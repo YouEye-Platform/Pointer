@@ -18,7 +18,7 @@ import { inventory, type Preset, type Inventory } from "@/lib/provider-inventory
 import { connectionFix, connectionTone } from "@/lib/provider-state";
 import { Banner, EmptyState, Icon, PageHeader, Section, StateWord } from "./ui";
 
-type Login = { flowId?: string; url: string; deviceCode?: string; instructions?: string };
+type Login = { url: string; deviceCode?: string; instructions?: string };
 
 function webLink(value?: string) {
   try { const url = new URL(value ?? ""); return url.protocol === "https:" ? url.href : undefined; } catch { return undefined; }
@@ -27,14 +27,14 @@ function webLink(value?: string) {
 const providerName = (preset: Preset) => preset.oauthProvider || preset.id;
 /** How a provider is connected, in the words of its connect step. */
 const WAYS: Array<{ heading: string; hint: string; match: (preset: Preset) => boolean }> = [
-  { heading: "Sign in with your account", hint: "Use a subscription you already have.", match: preset => preset.auth === "forward" || preset.auth === "oauth" },
-  { heading: "Connect with an API key", hint: "Paste a key from the provider's website.", match: preset => preset.auth !== "forward" && preset.auth !== "oauth" && preset.auth !== "local" && preset.id !== "custom" },
+  { heading: "Sign in with your account", hint: "Sign in on the provider's website instead of pasting a key.", match: preset => preset.auth === "oauth" },
+  { heading: "Connect with an API key", hint: "Paste a key from the provider's website.", match: preset => preset.auth !== "oauth" && preset.auth !== "local" && preset.id !== "custom" },
   { heading: "On your network", hint: "A model server in your home, or any compatible endpoint.", match: preset => preset.auth === "local" || preset.id === "custom" },
 ];
-const wayOf = (preset: Preset) => preset.auth === "forward" || preset.auth === "oauth" ? "Signed-in account" : preset.auth === "local" ? "Local endpoint" : preset.id === "custom" ? "Custom endpoint" : "API key";
+const wayOf = (preset: Preset) => preset.auth === "oauth" ? "Signed-in account" : preset.auth === "local" ? "Local endpoint" : preset.id === "custom" ? "Custom endpoint" : "API key";
 
 /** API-key providers most households start with; the rest are one press away. */
-const COMMON_KEY_PROVIDERS = new Set(["openai", "openai-apikey", "anthropic", "anthropic-apikey", "google", "gemini", "mistral", "openrouter", "deepseek", "groq", "azure-openai"]);
+const COMMON_KEY_PROVIDERS = new Set(["openai-apikey", "anthropic-apikey", "google", "mistral", "openrouter", "deepseek", "groq", "azure-openai"]);
 
 /** Providers grouped by how they connect, as a compact list of names; each one opens its page. */
 function ProviderChoices({ presets, connected, query, onChoose }: { presets: Preset[]; connected: (preset: Preset) => boolean; query: string; onChoose?: () => void }) {
@@ -104,7 +104,7 @@ export function Providers() {
 
     {!data ? !error && <CardsSkeleton label={translateInterface("Loading providers")} count={3} className="stack" />
       : configured.length === 0
-        ? <Section id="choose" title={translateInterface("Connect your first provider")} description={translateInterface("A provider is where the AI models run: a service you sign in to, one you have a key for, or a model server on your network.")}>
+        ? <Section id="choose" title={translateInterface("Connect your first provider")} description={translateInterface("A provider is where the AI models run: a service you have an API key for, or a model server on your network.")}>
             <div className="search-input provider-search"><Icon name="search" /><label className="sr-only" htmlFor="first-provider-search">{translateInterface("Find a provider")}</label><input id="first-provider-search" type="search" value={addSearch} onChange={event => setAddSearch(event.target.value)} placeholder={translateInterface("Search providers")} /></div>
             <ProviderChoices presets={data.presets} connected={() => false} query={addSearch} />
           </Section>
@@ -146,14 +146,11 @@ export function ProviderDetail({ id }: { id: string }) {
   const [endpoint, setEndpoint] = useState(""); const [adapter, setAdapter] = useState("openai-chat");
   const [privateNetwork, setPrivateNetwork] = useState(false); const [videoJobs, setVideoJobs] = useState(false);
   const [flow, setFlow] = useState<Login | null>(null); const [code, setCode] = useState(""); const [search, setSearch] = useState("");
-  // Google may disable an account that signs in to Antigravity through a third-party proxy;
-  // the engine refuses that sign-in until the person has acknowledged it.
-  const [riskAccepted, setRiskAccepted] = useState(false);
   const preset = data?.presets.find(row => row.id === id);
   const provider = preset ? providerName(preset) : id;
   const current = data?.providers.find(row => row.name === provider);
   const auth = preset?.auth ?? "key";
-  const signIn = auth === "forward" || auth === "oauth";
+  const signIn = auth === "oauth";
   const load = useCallback(async () => {
     setError(""); const next = await inventory(); setData(next);
     const chosen = next.presets.find(row => row.id === id);
@@ -177,8 +174,7 @@ export function ProviderDetail({ id }: { id: string }) {
     let cancelled = false; let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
-        const path = auth === "forward" ? `codex-auth/login-status?flowId=${encodeURIComponent(flow.flowId || "")}` : `oauth/status?provider=${encodeURIComponent(provider)}`;
-        const status = await api.get<{ status?: string; done?: boolean; error?: string }>(`/api/connections/${path}`);
+        const status = await api.get<{ status?: string; done?: boolean; error?: string }>(`/api/connections/oauth/status?provider=${encodeURIComponent(provider)}`);
         if (cancelled) return;
         if (status.error || ["error", "expired", "cancelled"].includes(status.status || "")) {
           setError(translateInterface("Sign-in expired. Start again to continue.")); setFlow(null); return;
@@ -188,7 +184,7 @@ export function ProviderDetail({ id }: { id: string }) {
       if (!cancelled) timer = setTimeout(poll, 2500);
     };
     void poll(); return () => { cancelled = true; clearTimeout(timer); };
-  }, [flow, auth, provider, refresh]);
+  }, [flow, provider, refresh]);
   async function connectKey(event: React.FormEvent) {
     event.preventDefault();
     await perform("save", async () => {
@@ -209,9 +205,8 @@ export function ProviderDetail({ id }: { id: string }) {
       if (id === "custom") router.push(`/providers/${encodeURIComponent(target)}`);
     });
   }
-  const antigravity = auth === "oauth" && provider === "google-antigravity";
   const startSignIn = () => void perform("login", async () => {
-    setFlow(await api.post<Login>(`/api/connections/${auth === "forward" ? "codex-auth" : "oauth"}/login`, auth === "forward" ? {} : { provider, addAccount: true, openBrowser: false, ...(antigravity ? { acknowledgeAntigravityRisk: true } : {}) }));
+    setFlow(await api.post<Login>("/api/connections/oauth/login", { provider, addAccount: true, openBrowser: false }));
   });
   const allModels = data?.models.filter(row => row.provider === provider) ?? [];
   const models = allModels.filter(row => `${modelLabel(row)} ${row.id}`.toLowerCase().includes(search.toLowerCase()));
@@ -220,18 +215,10 @@ export function ProviderDetail({ id }: { id: string }) {
   const keyOptional = Boolean(preset?.keyOptional || auth === "local" || id === "custom");
   const signInUnavailable = auth === "oauth" && !data?.oauth.includes(provider);
 
-  // Antigravity's warning, before any sign-in starts. With an account connected, "Sign in again" on that
-  // account needs it too, so it sits above the accounts, not in the collapsed "Add another account".
-  const riskNotice = !flow && antigravity && <div className="notice warning connection-risk" role="note"><Icon name="warn" /><div>
-    <p>{translateInterface("Google may disable a Google account that signs in to Antigravity through a tool like this one. Use an account you can afford to lose.")}</p>
-    <label className="check"><input type="checkbox" checked={riskAccepted} onChange={event => setRiskAccepted(event.target.checked)} /><span>{translateInterface("I understand that Google may disable this account")}</span></label>
-  </div></div>;
-
   const signInFlow = <div className="connect-flow">
     <ol className="connect-steps">
       <li className={!flow ? "current" : "done"}><span className="step-mark" aria-hidden="true">{flow ? <Icon name="check" size={14} /> : 1}</span><strong>{translateInterface("Start sign-in")}</strong><span>{translateInterface("Pointer asks the provider for a sign-in page.")}</span>
-        {!current && riskNotice}
-        {!flow && <button type="button" className="btn-primary" disabled={Boolean(busy) || signInUnavailable || antigravity && !riskAccepted} onClick={startSignIn}>{busy === "login" ? translateInterface("Starting sign-in…") : current ? translateInterface("Add another account") : translateInterface("Connect account")}</button>}</li>
+        {!flow && <button type="button" className="btn-primary" disabled={Boolean(busy) || signInUnavailable} onClick={startSignIn}>{busy === "login" ? translateInterface("Starting sign-in…") : current ? translateInterface("Add another account") : translateInterface("Connect account")}</button>}</li>
       <li className={flow ? "current" : ""}><span className="step-mark" aria-hidden="true">2</span><strong>{translateInterface("Approve with the provider")}</strong><span>{translateInterface("Open the page, sign in, and allow access.")}</span>
         {flow && <div className="connect-step-body">
           {flow.deviceCode && <><span className="help">{translateInterface("Enter this code on the provider's page:")}</span><strong className="device-code">{flow.deviceCode}</strong></>}
@@ -240,11 +227,11 @@ export function ProviderDetail({ id }: { id: string }) {
         </div>}</li>
       <li className={flow && !flow.deviceCode ? "current" : ""}><span className="step-mark" aria-hidden="true">3</span><strong>{flow?.deviceCode ? translateInterface("Pointer finishes by itself") : translateInterface("Paste what the provider shows")}</strong><span>{flow?.deviceCode ? translateInterface("This page updates once the provider confirms.") : translateInterface("After approving, copy the address or code you land on and paste it here.")}</span>
         {flow && !flow.deviceCode && <form className="inline-form" onSubmit={event => { event.preventDefault(); void perform("code", async () => {
-          await api.post(`/api/connections/${auth === "forward" ? "codex-auth" : "oauth"}/login/code`, auth === "forward" ? { flowId: flow.flowId, code } : { provider, input: code }); setCode("");
+          await api.post("/api/connections/oauth/login/code", { provider, input: code }); setCode("");
         }); }}><div className="field"><label htmlFor="signin-code">{translateInterface("Redirect URL or authorization code")}</label><input id="signin-code" value={code} onChange={event => setCode(event.target.value)} autoComplete="off" required /></div><button className="btn-primary" disabled={Boolean(busy)}>{translateInterface("Complete sign-in")}</button></form>}</li>
     </ol>
     {flow && <p role="status" className="help"><Icon name="pending" size={16} className="inline-icon" />{translateInterface("Finish signing in with the provider.")} <button type="button" className="btn-quiet btn-sm" disabled={Boolean(busy)} onClick={() => void perform("cancel", async () => {
-      await api.post(`/api/connections/${auth === "forward" ? "codex-auth" : "oauth"}/login/cancel`, auth === "forward" ? { flowId: flow.flowId } : { provider }); setFlow(null); setCode("");
+      await api.post("/api/connections/oauth/login/cancel", { provider }); setFlow(null); setCode("");
     })}>{translateInterface("Cancel sign-in")}</button></p>}
     {signInUnavailable && <p className="help">{translateInterface("This provider's sign-in is not available through the installed engine's supported management interface.")}</p>}
   </div>;
@@ -288,11 +275,9 @@ export function ProviderDetail({ id }: { id: string }) {
       : <>
         {!current && !signIn && keyForm}
         {(current || signIn) && <Section id="accounts" title={!current ? translateInterface("Connect {provider}", {provider: preset.label}) : signIn ? translateInterface("Accounts") : translateInterface("Keys")} description={!current ? translateInterface("Sign in with an account you already have. Your apps can then use its models.") : signIn ? translateInterface("Signed-in accounts Pointer may use for this provider. With more than one, Pointer moves to the next when one runs out of quota.") : translateInterface("Keys Pointer may use for this provider. With more than one, Pointer moves to the next when one runs out of quota.")}>
-          {current && riskNotice}
           <ProviderAccounts provider={provider} auth={auth} configured={Boolean(current)} revision={revision} onChanged={refresh} onReauthenticate={account => {
-            if (antigravity && !riskAccepted) { setError(translateInterface("Read the warning about Google Antigravity and tick it before signing in.")); return; }
             void perform("login", async () => {
-              setFlow(await api.post<Login>(`/api/connections/${auth === "forward" ? "codex-auth" : "oauth"}/login`, auth === "forward" ? { accountId: account.id, reauth: true } : { provider, accountId: account.id, reauth: true, addAccount: true, openBrowser: false, ...(antigravity ? { acknowledgeAntigravityRisk: true } : {}) }));
+              setFlow(await api.post<Login>("/api/connections/oauth/login", { provider, accountId: account.id, reauth: true, addAccount: true, openBrowser: false }));
             });
           }} />
           {current && !flow

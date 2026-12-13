@@ -192,12 +192,27 @@ describe.skipIf(!enabled)("managed platform PostgreSQL lifecycle", () => {
       isDefault: false,
       position: 1,
     });
+    // Each entry is served by a connection, as on a box: an active engine account that offers its model
+    // (an app's /v1/models lists only routes a connection serves now).
+    const live = async (providerId: string, modelId: string) => {
+      await db.insert(schema.providers).values({ id: providerId, name: providerId, type: "openai-compatible",
+        baseUrl: "https://provider.example.test/v1" }).onConflictDoNothing();
+      const accountId = `${providerId}-account`, providerModelKey = `${providerId}-model`;
+      await db.insert(schema.providerAccounts).values({ id: accountId, userId: serviceUserId, providerId,
+        engineProvider: providerId }).onConflictDoNothing();
+      await db.insert(schema.providerModels).values({ id: providerModelKey, providerId, modelId,
+        providerModelId: modelId }).onConflictDoNothing();
+      await db.insert(schema.providerAccountModels).values({ id: `${providerModelKey}-offered`,
+        providerAccountId: accountId, providerModelId: providerModelKey }).onConflictDoNothing();
+      return { providerAccountId: accountId, providerModelKey };
+    };
     await db.insert(schema.modelGroupEntries).values([
       {
         id: "managed-test-default-entry",
         groupId: defaultGroupId,
         modelId: "fixture/default-model",
         providerId: "fixture-provider-a",
+        ...await live("fixture-provider-a", "fixture/default-model"),
         enabled: true,
         position: 0,
       },
@@ -206,6 +221,7 @@ describe.skipIf(!enabled)("managed platform PostgreSQL lifecycle", () => {
         groupId: secondGroupId,
         modelId: "fixture/second-model",
         providerId: "fixture-provider-b",
+        ...await live("fixture-provider-b", "fixture/second-model"),
         enabled: true,
         position: 0,
       },
