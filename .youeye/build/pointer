@@ -27,8 +27,8 @@ require node
 require pnpm
 require bun
 require tar
-[[ $(node --version) == v22.24.0 ]] || fail 'Node 22.24.0 is required'
-[[ $(pnpm --version) == 10.34.9 ]] || fail 'pnpm 10.34.9 is required'
+[[ $(node --version) == v26.15.0 ]] || fail 'Node 26.15.0 is required'
+[[ $(pnpm --version) == 12.29.0 ]] || fail 'pnpm 12.29.0 is required'
 [[ $(bun --version) == 1.4.5 ]] || fail 'Bun 1.4.5 is required'
 [[ -n ${YOUEYE_PNPM_STORE_DIR:-} && -d $YOUEYE_PNPM_STORE_DIR ]] || fail 'reviewed pnpm store is required'
 
@@ -64,9 +64,10 @@ bun build apps/server/scripts/import-provider-state.ts --target=bun --external=@
 bun build apps/server/scripts/managed-start.ts --target=bun --outfile="$stage/start.js"
 pnpm --filter @pointer/web build:embed
 cp -a apps/web/public/pointer-ui "$stage/ui"
-# A legacy deploy reads the registry's metadata of the engine's dependencies (pnpm 10.3x), which the store does not
-# hold: --prefer-offline lets it fetch only that. The packages still come from the store, at the lockfile's versions.
-npm_config_package_import_method=copy pnpm --prefer-offline --store-dir "$YOUEYE_PNPM_STORE_DIR" --filter @pointer/engine deploy --prod --legacy "$stage/engine"
+# A legacy deploy reads the registry's metadata of the engine's dependencies, which the store does not
+# hold: --prefer-offline lets it fetch only that. The packages still come from the store, at the lockfile's versions,
+# copied rather than linked (pnpm 11+ reads no npm_config_* settings, so the option is a flag).
+pnpm --prefer-offline --store-dir "$YOUEYE_PNPM_STORE_DIR" --filter @pointer/engine deploy --prod --legacy --package-import-method=copy "$stage/engine"
 # Legacy deploy retains development workspace aliases in its virtual store.
 # Engine has no @pointer production dependencies; remove only those aliases.
 node --input-type=module - "$stage/engine" <<'ENGINE_WORKSPACE_ALIASES'

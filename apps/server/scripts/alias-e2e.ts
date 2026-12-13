@@ -32,12 +32,11 @@ const baseUrl = (process.env.POINTER_E2E_BASE_URL || "http://127.0.0.1:4101").re
 const userEmail = process.env.POINTER_E2E_USER_EMAIL || "admin@example.test";
 const runProviderCalls = process.env.POINTER_E2E_PROVIDER_CALLS === "true";
 const expectedProviderIds = (process.env.POINTER_E2E_PROVIDER_IDS
-  || "openai-codex,openai,xai,deepinfra,fireworks,openrouter")
+  || "openai,xai,deepinfra,fireworks,openrouter")
   .split(",")
   .map((value) => value.trim())
   .filter(Boolean);
 const modelOverrides: Record<string, string | undefined> = {
-  "openai-codex": process.env.POINTER_E2E_CODEX_MODEL,
   fireworks: process.env.POINTER_E2E_FIREWORKS_MODEL,
   openrouter: process.env.POINTER_E2E_OPENROUTER_MODEL,
 };
@@ -46,7 +45,6 @@ if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required");
 if (!process.env.JWT_SECRET) throw new Error("JWT_SECRET is required");
 
 const preferredModels: Record<string, string[]> = {
-  "openai-codex": ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.5", "gpt-5.4"],
   openai: ["gpt-4.1-mini", "gpt-4o-mini", "gpt-5-nano"],
   xai: ["grok-4.20-0309-non-reasoning", "grok-4.5", "grok-4.3"],
   deepinfra: [
@@ -278,7 +276,7 @@ async function main() {
       })), providerId))
     .filter((candidate): candidate is Candidate => candidate !== null);
   assert(candidates.length >= 3, "At least three configured active providers with models are required");
-  assert(candidates[0]?.providerId === "openai-codex", "Codex must be the first E2E group route");
+  assert(candidates[0]?.providerId === expectedProviderIds[0], "The first expected provider must be the first E2E group route");
 
   const token = await signJwt(user);
   let groupId: string | null = null;
@@ -476,11 +474,11 @@ async function main() {
         }
       }
 
-      const codex = candidates[0]!;
+      const first = candidates[0]!;
       const translatedTargets = [
         {
-          name: "responses:opus-to-codex",
-          providerId: codex.providerId,
+          name: "responses:opus-to-first",
+          providerId: first.providerId,
           model: "opus",
           path: "/v1/responses",
           body: { model: "opus", input: "Reply with OK.", max_output_tokens: 16 },
@@ -488,8 +486,8 @@ async function main() {
           validate: (body: JsonRecord) => Array.isArray(body.output),
         },
         {
-          name: "messages:opus-to-codex",
-          providerId: codex.providerId,
+          name: "messages:opus-to-first",
+          providerId: first.providerId,
           model: "opus",
           path: "/v1/messages",
           body: {
@@ -568,8 +566,8 @@ async function main() {
 
       try {
         const result = await callGateway(
-          "tool:big-to-codex",
-          codex.providerId,
+          "tool:big-to-first",
+          first.providerId,
           "big",
           "/v1/chat/completions",
           rawApiKey,
@@ -600,8 +598,8 @@ async function main() {
         if (!result.shapeOk) throw new Error("tool call was not returned");
       } catch (error) {
         callFailures.push({
-          name: "tool:big-to-codex",
-          providerId: codex.providerId,
+          name: "tool:big-to-first",
+          providerId: first.providerId,
           model: "big",
           error: error instanceof Error ? error.message : "unknown failure",
         });
@@ -609,8 +607,8 @@ async function main() {
 
       try {
         const result = await callGateway(
-          "image:default-to-codex",
-          codex.providerId,
+          "image:default-to-first",
+          first.providerId,
           "default",
           "/v1/chat/completions",
           rawApiKey,
@@ -637,8 +635,8 @@ async function main() {
         if (!result.shapeOk) throw new Error("image response shape was invalid");
       } catch (error) {
         callFailures.push({
-          name: "image:default-to-codex",
-          providerId: codex.providerId,
+          name: "image:default-to-first",
+          providerId: first.providerId,
           model: "default",
           error: error instanceof Error ? error.message : "unknown failure",
         });
@@ -646,7 +644,7 @@ async function main() {
 
       const streamTargets = [
         {
-          name: "stream-chat:opus-to-codex",
+          name: "stream-chat:opus-to-first",
           path: "/v1/chat/completions",
           body: {
             model: "opus",
@@ -660,7 +658,7 @@ async function main() {
             && events.every((event) => event.error === undefined),
         },
         {
-          name: "stream-responses:opus-to-codex",
+          name: "stream-responses:opus-to-first",
           path: "/v1/responses",
           body: { model: "opus", input: "Reply with OK.", max_output_tokens: 16 },
           headers: {},
@@ -669,7 +667,7 @@ async function main() {
             && events.every((event) => event.type !== "error"),
         },
         {
-          name: "stream-messages:opus-to-codex",
+          name: "stream-messages:opus-to-first",
           path: "/v1/messages",
           body: {
             model: "opus",
@@ -690,7 +688,7 @@ async function main() {
         try {
           const result = await callGatewayStream(
             target.name,
-            codex.providerId,
+            first.providerId,
             "opus",
             target.path,
             rawApiKey,
@@ -703,7 +701,7 @@ async function main() {
         } catch (error) {
           callFailures.push({
             name: target.name,
-            providerId: codex.providerId,
+            providerId: first.providerId,
             model: "opus",
             error: error instanceof Error ? error.message : "unknown failure",
           });

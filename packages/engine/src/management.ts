@@ -32,19 +32,8 @@ const methods: Record<string, readonly string[]> = {
   "/api/usage": ["GET"],
   "/api/sidecar-settings": ["GET", "PUT"],
   "/api/combos": ["GET", "PUT", "DELETE"],
+  // Pointer does not offer the ChatGPT sign-in: it only lists and deletes accounts a box stored before.
   "/api/codex-auth/accounts": ["GET", "DELETE"],
-  "/api/codex-auth/accounts/alias": ["PUT"],
-  "/api/codex-auth/accounts/pause": ["PUT"],
-  "/api/codex-auth/accounts/priority": ["PUT"],
-  "/api/codex-auth/accounts/clear-cooldown": ["POST"],
-  "/api/codex-auth/active": ["GET", "PUT"],
-  "/api/codex-auth/auto-switch": ["PUT"],
-  "/api/codex-auth/pool-strategy": ["GET", "PUT"],
-  "/api/codex-auth/failover": ["PUT"],
-  "/api/codex-auth/login": ["POST"],
-  "/api/codex-auth/login/code": ["POST"],
-  "/api/codex-auth/login/cancel": ["POST"],
-  "/api/codex-auth/login-status": ["GET"],
 };
 
 export function isManagementOperation(path: string, method: string): boolean {

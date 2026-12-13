@@ -14,7 +14,7 @@ name: DeepInfra
 type: openai-compatible          # or anthropic-compatible / custom
 baseUrl: https://api.deepinfra.com/v1/openai
 auth:
-  type: bearer                   # bearer | header | query | oauth-device-flow | none
+  type: bearer                   # bearer | header | query | none
 endpoints:
   chatCompletions: /chat/completions
   models: /models
@@ -43,9 +43,8 @@ POST /api/providers/from-manifest  { manifestId, apiKey?, label? }
 
 You can also import a custom manifest via `POST /api/providers/import { yaml }`.
 
-OAuth device-flow manifests are activated without a key, then connected through the user-scoped
-device authorization routes. Completed access and refresh credentials are encrypted in the same
-ownership boundary as API keys. See [subscription-providers.md](./subscription-providers.md).
+Every shipped manifest connects with an API key. Pointer offers no subscription sign-ins; see
+[the engine guide](../../opencodex-engine.md#which-providers-pointer-offers).
 
 ## Models
 

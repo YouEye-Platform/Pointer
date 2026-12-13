@@ -1,6 +1,6 @@
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, exists, inArray } from "drizzle-orm";
 import { EngineCapacityError } from "@pointer/engine";
 import { db, schema } from "../db";
 import { allowLongLivedStream } from "../http-runtime";
@@ -28,22 +28,21 @@ const MiB = 1024 * 1024;
 export const MEDIA_BODY_LIMITS = { image: 64 * MiB, speech: 32 * MiB, video: 64 * MiB } as const;
 export const AUDIO_FILE_MAX_BYTES = 25_000_000;
 /**
- * The engine sends image and transcription jobs only through a ChatGPT sign-in or an OpenAI API key, and
- * picks between them itself, in this order: while the ChatGPT connection is on, every such job goes through
- * it (and fails when nobody is signed in); the API key is used only when that connection is off. A request
- * cannot name the connection.
+ * The engine sends image and transcription jobs only through a ChatGPT sign-in or an OpenAI API key, and uses the
+ * key only while its ChatGPT connection is off. Pointer does not offer the ChatGPT sign-in: while the owner's OpenAI
+ * API key is usable, the catalog sync makes it the engine's default and turns ChatGPT off, so these jobs go
+ * through the key. A request cannot name the connection.
  */
-export const OPENAI_MEDIA_CONNECTIONS = ["openai", "openai-apikey"] as const;
-const connectionNames: Record<string, string> = { "openai": "the ChatGPT sign-in", "openai-apikey": "the OpenAI API key" };
+export const OPENAI_MEDIA_CONNECTIONS = ["openai-apikey"] as const;
+const connectionNames: Record<string, string> = { "openai-apikey": "the OpenAI API key" };
 
 /**
- * The connection the engine will use for an image or transcription job: the first of the owner's active
- * OpenAI connections. The ChatGPT connection is the engine's default provider, which the engine never lets
- * be paused, so on an ordinary instance this is the ChatGPT sign-in. The request goes ahead only when the
- * key's group offers the model through it, so a job is never billed to a connection the group did not choose.
+ * The connection the engine will use for an image or transcription job, from the owner's usable connections
+ * (active ones the catalog sync gave models). The request goes ahead only when the key's group offers the model
+ * through it, so a job is never billed to a connection the group did not choose.
  */
-export function engineMediaConnection(activeConnections: readonly string[]): string | undefined {
-  return OPENAI_MEDIA_CONNECTIONS.find(name => activeConnections.includes(name));
+export function engineMediaConnection(usableConnections: readonly string[]): string | undefined {
+  return OPENAI_MEDIA_CONNECTIONS.find(name => usableConnections.includes(name));
 }
 
 type MediaKind = ServedMediaKind;
@@ -148,14 +147,17 @@ async function relayCreate(c: MediaContext, kind: MediaKind, enginePath: string)
   if (!target) return fail(c, 404, "model_unavailable", "No authorized connected route can serve this model");
   if (kind !== "video") {
     const job = kind === "image" ? "image" : "transcription";
-    const active = await db.select({ name: schema.providerAccounts.engineProvider }).from(schema.providerAccounts).where(and(
+    // Usable: active, and given models by the catalog sync (which gives them only to a usable connection).
+    const usable = await db.select({ name: schema.providerAccounts.engineProvider }).from(schema.providerAccounts).where(and(
       eq(schema.providerAccounts.userId, apiKey.userId), eq(schema.providerAccounts.status, "active"),
-      inArray(schema.providerAccounts.engineProvider, [...OPENAI_MEDIA_CONNECTIONS])));
-    const used = engineMediaConnection(active.map(row => row.name ?? ""));
+      inArray(schema.providerAccounts.engineProvider, [...OPENAI_MEDIA_CONNECTIONS]),
+      exists(db.select({ id: schema.providerAccountModels.id }).from(schema.providerAccountModels)
+        .where(eq(schema.providerAccountModels.providerAccountId, schema.providerAccounts.id)))));
+    const used = engineMediaConnection(usable.map(row => row.name ?? ""));
     const served = authorized.find(candidate => candidate.account.engineProvider === used);
     const Job = `${job[0].toUpperCase()}${job.slice(1)}`;
     if (!used)
-      return fail(c, 400, "media_connection_unsupported", `No ChatGPT sign-in or OpenAI API key connection can take ${job} jobs`);
+      return fail(c, 400, "media_connection_unsupported", `${Job} jobs need an OpenAI API key connection`);
     if (!served)
       return fail(c, 400, "media_connection_unsupported",
         `${Job} jobs go through ${connectionNames[used]}; add ${parsed.model} from that connection to this group`);

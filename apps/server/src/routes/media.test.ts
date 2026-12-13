@@ -15,8 +15,10 @@ test("each route names the route that serves a model of another kind", () => {
   expect(mediaRouteRefusal("Painter", "image", "image")).toBeUndefined();
 });
 
-test("image and transcription jobs go through the connection the engine picks: the ChatGPT sign-in first", () => {
-  expect(engineMediaConnection(["openai-apikey", "openai"])).toBe("openai");
+test("image and transcription jobs go through a usable OpenAI API key only", () => {
+  expect(engineMediaConnection(["openai-apikey", "openai"])).toBe("openai-apikey");
   expect(engineMediaConnection(["studio", "openai-apikey"])).toBe("openai-apikey");
+  // The ChatGPT sign-in is not offered: it never takes a job.
+  expect(engineMediaConnection(["openai"])).toBeUndefined();
   expect(engineMediaConnection(["studio", "google-antigravity"])).toBeUndefined();
 });

@@ -596,6 +596,57 @@ describe("catalog reconciliation PostgreSQL integration", () => {
     await db.delete(schema.sourceSyncStates).where(eq(schema.sourceSyncStates.sourceId, sourceId));
   });
 
+  integrationTest("keeps a replaced download a day and a failed one the diagnostic days, never the active or rollback ones", async () => {
+    const sourceId = "catalog-retention-test";
+    const hours = (count: number) => new Date(Date.now() - count * 3_600_000);
+    const snapshot = (id: string, state: "retired" | "failed", fetchedAt: Date) => ({
+      id, sourceId, revision: id, sourceUrl: `https://retention.example.test/${id}`, license: "test", fetchedAt,
+      recordCount: 1, contentHash: id, state, active: false, createdAt: fetchedAt,
+    });
+    const snapshots = [
+      snapshot("retention-retired-2d", "retired", hours(48)),
+      snapshot("retention-retired-2h", "retired", hours(2)),
+      snapshot("retention-failed-2d", "failed", hours(48)),
+      snapshot("retention-failed-8d", "failed", hours(8 * 24)),
+    ];
+    await db.insert(schema.sourceSyncStates).values({ sourceId, status: "ok", fetchedAt: hours(2), recordCount: 1, updatedAt: hours(2) });
+    await db.insert(schema.sourceSnapshots).values(snapshots);
+    await db.insert(schema.modelObservations).values(snapshots.map((row) => ({
+      id: `${row.id}-observation`, snapshotId: row.id, sourceId, kind: "reference_model" as const, nativeId: `retention/${row.id}`,
+      rawName: row.id, rawPayload: { large: "x".repeat(1000) }, provenance: {}, fetchedAt: row.fetchedAt, active: false,
+      createdAt: row.fetchedAt,
+    })));
+    // What the active generation and the one before it (its rollback) use, aged past every limit.
+    const [active] = await db.select().from(schema.catalogGenerations).where(eq(schema.catalogGenerations.state, "active")).limit(1);
+    const rollbackGenerationId = (active.stats as Record<string, unknown>).previousGenerationId;
+    const used = await db.select({ id: schema.catalogGenerationSnapshots.snapshotId }).from(schema.catalogGenerationSnapshots)
+      .where(sql`${schema.catalogGenerationSnapshots.generationId} in (${active.id}, ${typeof rollbackGenerationId === "string" ? rollbackGenerationId : active.id})`);
+    expect(used.length).toBeGreaterThan(0);
+    const usedIds = [...new Set(used.map((row) => row.id))];
+    await db.execute(sql`update source_snapshots set fetched_at = now() - interval '30 days'
+      where id in (${sql.join(usedIds.map((id) => sql`${id}`), sql`, `)})`);
+
+    const cleanup = await pruneCatalog({ diagnosticDays: 7 });
+    expect(cleanup.outcome).toBe("completed");
+    const left = (await db.select({ id: schema.sourceSnapshots.id }).from(schema.sourceSnapshots)
+      .where(eq(schema.sourceSnapshots.sourceId, sourceId))).map((row) => row.id).sort();
+    expect(left).toEqual(["retention-failed-2d", "retention-retired-2h"]);
+    const observations = (await db.select({ id: schema.modelObservations.id }).from(schema.modelObservations)
+      .where(eq(schema.modelObservations.sourceId, sourceId))).map((row) => row.id).sort();
+    expect(observations).toEqual(["retention-failed-2d-observation", "retention-retired-2h-observation"]);
+    const stillThere = await db.select({ id: schema.sourceSnapshots.id }).from(schema.sourceSnapshots)
+      .where(sql`${schema.sourceSnapshots.id} in (${sql.join(usedIds.map((id) => sql`${id}`), sql`, `)})`);
+    expect(stillThere).toHaveLength(usedIds.length);
+    expect(await activeGenerationId()).toBe(active.id);
+
+    // A shorter diagnostic setting: the failed download of two days ago goes too, the replaced one of 2 hours stays.
+    await pruneCatalog({ diagnosticDays: 1 });
+    expect((await db.select({ id: schema.sourceSnapshots.id }).from(schema.sourceSnapshots)
+      .where(eq(schema.sourceSnapshots.sourceId, sourceId))).map((row) => row.id)).toEqual(["retention-retired-2h"]);
+    await db.delete(schema.sourceSnapshots).where(eq(schema.sourceSnapshots.sourceId, sourceId));
+    await db.delete(schema.sourceSyncStates).where(eq(schema.sourceSyncStates.sourceId, sourceId));
+  });
+
   integrationTest("retains denormalized route history when an operational provider is deleted", async () => {
     const generationId = await activeGenerationId();
     const before = await generationFacts(generationId!);

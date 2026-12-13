@@ -21,9 +21,20 @@ The full deployment runs server, web and a path router in one LXC behind one
 origin. The same server artifact can also be installed without web, and managed
 mode retains isolated management and inference listeners for YouEye.
 
+## Providers
+
+Pointer offers only providers whose terms let a product like it offer them: API
+keys billed to their owner, plans whose terms allow any tool, model servers on
+your network and Custom endpoints. Subscription sign-ins whose terms forbid
+other apps (ChatGPT, Claude and the like) are not offered; ChatGPT models are
+reached with an OpenAI API key. A provider's models appear once you add it.
+Updating deletes sign-ins and keys an engine stored for providers no longer
+offered. The list, and how to add a provider to it, is in
+[the engine integration document](docs/opencodex-engine.md#which-providers-pointer-offers).
+
 ## Quick start
 
-Requirements: Node.js 22.24.0, pnpm 10.34.9, Bun 1.4.5 and PostgreSQL 17.
+Requirements: Node.js 26.15.0, pnpm 12.29.0, Bun 1.4.5 and PostgreSQL 17.
 
 ```bash
 pnpm install

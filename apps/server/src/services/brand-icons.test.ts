@@ -8,17 +8,9 @@ describe("brand icon identity", () => {
       manifestPath: "providers.d/google-gemini.yaml",
     })).toBe("gemini");
     expect(resolveProviderIconKey({
-      id: "openai-codex-r4nd0m",
-      manifestPath: "providers.d/openai-codex.yaml",
-    })).toBe("openai");
-    expect(resolveProviderIconKey({
       id: "zai-r4nd0m",
       manifestPath: "providers.d/zai.yaml",
     })).toBe("zhipu");
-    expect(resolveProviderIconKey({
-      id: "xai-grok-r4nd0m",
-      manifestPath: "providers.d/xai-grok.yaml",
-    })).toBe("grok");
   });
 
   test("keeps a deterministic key for custom providers", () => {

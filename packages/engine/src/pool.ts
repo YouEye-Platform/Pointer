@@ -19,7 +19,13 @@ export class EnginePool {
   private slots = new Map<string, Slot>();
   private closing = false;
 
-  constructor(private root: string, private maximum = 2, private idleMs = 60_000) {
+  /**
+   * `prepare` runs once on each engine process after it starts and before any request uses it (Pointer
+   * removes stored connections it no longer offers there). A failure is the hook's to report: the engine
+   * still serves requests.
+   */
+  constructor(private root: string, private maximum = 2, private idleMs = 60_000,
+    private prepare?: (engine: EngineProcess) => Promise<void>) {
     if (!Number.isInteger(maximum) || maximum < 1 || !Number.isFinite(idleMs) || idleMs < 1)
       throw new Error("Invalid engine capacity policy");
   }
@@ -43,7 +49,10 @@ export class EnginePool {
       if (slot?.retiring) throw new EngineCapacityError();
       if (!slot) {
         if (this.slots.size >= this.maximum) throw new EngineCapacityError();
-        slot = { engine: EngineProcess.start(join(this.root, key), initial), users: 0, retiring: false, holds: new Map() };
+        const prepare = this.prepare;
+        const started = EngineProcess.start(join(this.root, key), initial);
+        slot = { engine: prepare ? started.then(async engine => { await prepare(engine).catch(() => {}); return engine; }) : started,
+          users: 0, retiring: false, holds: new Map() };
         this.slots.set(key, slot);
       }
     }

@@ -37,4 +37,8 @@ describe("provider connection evidence", () => {
     assert.equal(accountConnection([{ hasCredential: true, paused: true }]).label, "Paused");
     assert.equal(accountConnection([{ hasCredential: true, needsReauth: true }, { hasCredential: true }]).label, "Connected");
   });
+  test("an OAuth account the engine lists without hasCredential is a stored sign-in", () => {
+    assert.deepEqual(accountConnection([{ paused: false }]), { setup: true, label: "Connected" });
+    assert.equal(accountConnection([{ needsReauth: true }]).label, "Sign-in required");
+  });
 });

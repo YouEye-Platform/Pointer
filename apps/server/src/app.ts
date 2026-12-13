@@ -17,7 +17,6 @@ import {
 import adminRoutes from "./routes/admin";
 import authRoutes from "./routes/auth";
 import catalogRoutes from "./routes/catalog";
-import codexAuthRoutes from "./routes/codex-auth";
 import connectionsRoutes from "./routes/connections";
 import instancesRoutes from "./routes/instances";
 import keysRoutes from "./routes/keys";
@@ -219,7 +218,6 @@ function mountManagementRoutes(app: Hono<AppEnv>) {
   protect(app, "/api/stats/*", "usage.read", "usage.read");
   protect(app, "/api/admin/*", "settings.manage", "settings.manage");
   protect(app, "/api/test-model/*", "management.read", "test.inference");
-  protect(app, "/api/codex-auth/*", "management.read", "providers.manage");
 
   app.route("/api/auth", authRoutes);
   app.route("/api/connections", connectionsRoutes);
@@ -233,7 +231,6 @@ function mountManagementRoutes(app: Hono<AppEnv>) {
   app.route("/api/stats", statsRoutes);
   app.route("/api/admin", adminRoutes);
   app.route("/api/test-model", testModelRoutes);
-  app.route("/api/codex-auth", codexAuthRoutes);
   app.route("/api/platform/v1", platformRoutes);
 }
 

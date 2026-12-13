@@ -71,16 +71,13 @@ Generated TypeScript types live in
 | POST | `/:id/keys` | `{ apiKey, label }` — add/update key |
 | PUT | `/:id/keys/label` | `{ label }` — rename key |
 | DELETE | `/:id/keys` | Remove key |
-| POST | `/:id/oauth/device/start` | `{ providerAccountId? }` — start device authorization; account is required when several exist |
-| POST | `/:id/oauth/device/:flowId/poll` | Poll once, respecting the provider interval; stores encrypted OAuth credentials on success |
-| DELETE | `/:id/oauth/device/:flowId` | Cancel the authenticated user's pending flow |
 | GET | `/:id/models` | Current active-generation models for the provider |
 | POST | `/:id/sync` | Re-sync the provider's complete metadata-only model inventory; returns `{ synced }` |
 | POST | `/:id/test` | Test the stored key against the same metadata-only inventory contract used by refresh |
 
-Provider detail returns a safe `auth` capability object and credential presence/type, never a raw
-API key, access token, refresh token, or device code. See
-[subscription-providers.md](./subscription-providers.md).
+Provider detail returns a safe `auth` object and credential presence/type, never a raw API key,
+access token or refresh token. Pointer offers no subscription sign-ins; which providers it offers,
+and why, is in [the engine guide](../../opencodex-engine.md#which-providers-pointer-offers).
 
 Model sync and generic provider connection testing make GET model-list requests only. They never
 send a prompt or call a generation endpoint. Paginated providers must complete every page before

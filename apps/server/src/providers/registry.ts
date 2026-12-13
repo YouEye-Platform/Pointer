@@ -5,7 +5,6 @@ import { loadManifests, loadHandler } from "./manifest-loader";
 import { decrypt, encrypt } from "../services/encryption";
 import {
   parseProviderCredential,
-  serializeOAuthCredential,
   type StoredOAuthCredential,
 } from "../services/provider-credentials";
 import {
@@ -38,7 +37,6 @@ const authTypeSchema = z.enum([
   "bearer",
   "header",
   "query",
-  "oauth-device-flow",
   "oauth-pkce",
   "none",
 ]);
@@ -139,30 +137,37 @@ class ProviderRegistry {
           .returning();
         resolvedManifest = manifest;
       } else {
-        // Custom/imported provider — reconstruct manifest from DB
-        const balanceParser = parseBalanceParser(dbProv.balanceParser);
-        resolvedManifest = {
-          id: dbProv.id,
-          name: dbProv.name,
-          type: parseProviderType(dbProv.type),
-          baseUrl: dbProv.baseUrl,
-          auth: {
-            type: parseAuthType(dbProv.authType),
-            header: dbProv.authHeader || undefined,
-          },
-          endpoints: { models: dbProv.modelsEndpoint || undefined },
-          headers: parseStringRecord(dbProv.extraHeaders, "extra headers"),
-          handler: dbProv.handlerId || undefined,
-          handlerConfig: parseUnknownRecord(dbProv.handlerConfig, "handler config"),
-          balance:
-            dbProv.balanceEndpoint && balanceParser
-              ? {
-                  url: dbProv.balanceEndpoint,
-                  parser: balanceParser,
-                  pollInterval: dbProv.balancePollInterval || undefined,
-                }
-              : undefined,
-        };
+        // Custom/imported provider — reconstruct manifest from DB. A row this release can no longer read
+        // (a retired built-in provider, such as one that signed in with a device code) stays out of the
+        // registry instead of stopping the server.
+        try {
+          const balanceParser = parseBalanceParser(dbProv.balanceParser);
+          resolvedManifest = {
+            id: dbProv.id,
+            name: dbProv.name,
+            type: parseProviderType(dbProv.type),
+            baseUrl: dbProv.baseUrl,
+            auth: {
+              type: parseAuthType(dbProv.authType),
+              header: dbProv.authHeader || undefined,
+            },
+            endpoints: { models: dbProv.modelsEndpoint || undefined },
+            headers: parseStringRecord(dbProv.extraHeaders, "extra headers"),
+            handler: dbProv.handlerId || undefined,
+            handlerConfig: parseUnknownRecord(dbProv.handlerConfig, "handler config"),
+            balance:
+              dbProv.balanceEndpoint && balanceParser
+                ? {
+                    url: dbProv.balanceEndpoint,
+                    parser: balanceParser,
+                    pollInterval: dbProv.balancePollInterval || undefined,
+                  }
+                : undefined,
+          };
+        } catch (error) {
+          console.warn(`[registry] Skipped provider ${dbProv.id}: ${error instanceof Error ? error.message : "it cannot be read"}`);
+          continue;
+        }
       }
 
       // Load handler if specified

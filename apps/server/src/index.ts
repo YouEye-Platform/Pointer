@@ -189,6 +189,7 @@ async function shutdown(signal: string) {
   for (const server of servers) server.stop(true);
   await enginePool.stop();
   if (!drained) console.error("[pointer] Usage write drain timed out");
+  else console.log("[pointer] Usage writes drained; stopped");
   process.exit(drained ? 0 : 1);
 }
 

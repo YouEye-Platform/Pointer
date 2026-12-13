@@ -145,14 +145,11 @@ export class EngineProcess {
     if (compatibility) return this.providerCompatibility(compatibility[1]!, { ...init, method });
     // Login happens in the viewing person's browser, never in the operator's
     // desktop or by silently importing a native coding client's credentials.
-    const loginPath = path.split("?")[0];
-    if (loginPath === "/api/oauth/login" || loginPath === "/api/codex-auth/login") {
+    if (path.split("?")[0] === "/api/oauth/login") {
       if (typeof init.body !== "string") throw new Error("Login requires a JSON body");
       const body = JSON.parse(init.body);
       if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("Invalid login body");
-      init = { ...init, body: JSON.stringify({ ...body, openBrowser: false,
-        ...(loginPath === "/api/codex-auth/login" ? { device: true } : { addAccount: true }),
-      }) };
+      init = { ...init, body: JSON.stringify({ ...body, openBrowser: false, addAccount: true }) };
     }
     return this.request(path, { ...init, method }, true);
   }
@@ -189,6 +186,17 @@ export class EngineProcess {
     // persistence and live routing refresh; never rewrite its configuration file.
     return this.request("/api/providers", { method: "PUT", signal: init.signal,
       headers: { "content-type": "application/json" }, body: JSON.stringify({ baseline, next }) }, true);
+  }
+
+  /**
+   * The name of the engine's default provider (the engine refuses to pause it, or to delete it with no enabled
+   * replacement). Read from the secret-free settings DTO; nothing else of it leaves this class.
+   */
+  async defaultProvider(): Promise<string | undefined> {
+    const response = await this.request("/api/config", {}, true);
+    if (!response.ok) return undefined;
+    const config = await response.json() as { defaultProvider?: unknown };
+    return typeof config.defaultProvider === "string" ? config.defaultProvider : undefined;
   }
 
   private async request(path: string, init: RequestInit, management: boolean) {

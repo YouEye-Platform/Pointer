@@ -85,8 +85,6 @@ Pointer server runs on `http://localhost:4000` by default. Use `curl http://loca
 - [google-gemini-cli.md](./google-gemini-cli.md): Gemini CLI setup, Google operations,
   native/cross-format semantics, and troubleshooting.
 - [configuration.md](./configuration.md): environment variables.
-- [subscription-providers.md](./subscription-providers.md): generic OAuth device authorization,
-  refreshable credentials, Grok adapter, policy gate, and acceptance.
 - [Deployment](../../deployment.md): immutable artifact deployment and rollback.
 
 - [cli.md](./cli.md): administration CLI.

@@ -106,7 +106,7 @@ describe("provider model lookup", () => {
 describe("hidden positional model aliases", () => {
   test("maps all role vocabularies onto the first three group entries without advertising them", () => {
     const inputs = [
-      indexInput("GPT 5.5", "gpt-5.5", "openai-codex"),
+      indexInput("GPT 5.5", "gpt-5.5", "openai"),
       indexInput("Grok 4.5", "grok-4.5", "xai"),
       indexInput("Claude Utility", "claude-utility", "openrouter"),
     ];

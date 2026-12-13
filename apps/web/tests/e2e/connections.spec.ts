@@ -1,12 +1,11 @@
 import { expect, test } from "@playwright/test";
 
 test("providers share list and detail pages, preserve keys and sign-in, and have no model toggle", async ({ page }) => {
-  let saved: any; let signedIn = false; let loginCount = 0; let oauthStarted = false;
+  let saved: any; let oauthStarted = false;
   const presets = [
     { id: "custom", label: "Custom provider", adapter: "openai-chat", baseUrl: "", auth: "key" },
-    { id: "openai", label: "ChatGPT", adapter: "openai-responses", baseUrl: "", auth: "forward" },
     { id: "opencode-go", label: "OpenCode Go", adapter: "openai-chat", baseUrl: "https://provider.example.test/v1", auth: "key" },
-    { id: "anthropic", label: "Anthropic", adapter: "anthropic", baseUrl: "", auth: "oauth", oauthProvider: "anthropic" },
+    { id: "orcarouter-oauth", label: "OrcaRouter", adapter: "openai-chat", baseUrl: "", auth: "oauth", oauthProvider: "orcarouter-oauth" },
   ];
   await page.addInitScript(() => localStorage.setItem("pointer_token", "fixture-only-jwt"));
   await page.route("**/api/**", async route => {
@@ -14,7 +13,7 @@ test("providers share list and detail pages, preserve keys and sign-in, and have
     const json = (body: unknown) => route.fulfill({ json: body });
     if (path === "/api/auth/me") return json({ id: "fixture", email: "fixture@example.test", name: "Preview operator", role: "user" });
     if (path === "/api/connections/provider-presets") return json({ providers: presets });
-    if (path === "/api/connections/oauth/providers") return json({ providers: ["anthropic"] });
+    if (path === "/api/connections/oauth/providers") return json({ providers: ["orcarouter-oauth"] });
     if (path === "/api/connections/providers") {
       if (route.request().method() === "POST") { saved = route.request().postDataJSON(); return json({ success: true }); }
       return json(saved ? [{ name: saved.name, adapter: saved.provider.adapter, baseUrl: saved.provider.baseUrl, hasApiKey: true }] : []);
@@ -22,21 +21,17 @@ test("providers share list and detail pages, preserve keys and sign-in, and have
     if (path === "/api/connections/sync") return json({ connections: 1, models: 41 });
     if (path === "/api/connections/providers/keys") return json({ keys: [{ id: "fixture-key", label: "Personal account" }] });
     if (path === "/api/connections/models") return json(saved ? [{ provider: saved.name, id: "gpt-6.1-sol", namespaced: `${saved.name}/gpt-6.1-sol`, disabled: false }] : []);
-    if (path === "/api/connections/codex-auth/active") return json({ activeCodexAccountId: "fixture-account", upstreamFailoverThreshold: 3 });
-    if (path === "/api/connections/pool/settings") return json({ kind: "codex", supported: ["strategy"], strategy: "quota" });
+    if (path === "/api/connections/pool/settings") return json({ kind: "oauth", supported: ["strategy"], strategy: "quota" });
     if (path === "/api/connections/usage") return json({ providers: [] });
     if (path === "/api/connections/provider-quotas") return json({ reports: [] });
-    if (path === "/api/connections/codex-auth/accounts") return json({ accounts: signedIn ? [{ id: "fixture-account", email: "fixture@example.test", plan: "plus", hasCredential: true }] : [] });
-    if (path === "/api/connections/codex-auth/login") { loginCount++; return json({ flowId: "fixture-flow", url: "https://auth.openai.com/codex/device", deviceCode: "ABCD-EFGH" }); }
-    if (path === "/api/connections/codex-auth/login-status") return json({ status: signedIn ? "done" : "pending" });
     if (path === "/api/connections/oauth/accounts") return json({ accounts: [] });
     if (path === "/api/connections/oauth/login") {
-      expect(route.request().postDataJSON()).toEqual({ provider: "anthropic", addAccount: true, openBrowser: false });
+      expect(route.request().postDataJSON()).toEqual({ provider: "orcarouter-oauth", addAccount: true, openBrowser: false });
       oauthStarted = true; return json({ url: "https://provider.example.test/login", instructions: "Sign in, then paste the redirect URL." });
     }
     if (path === "/api/connections/oauth/status") return json({ done: false });
     if (path === "/api/connections/oauth/login/code") {
-      expect(route.request().postDataJSON()).toEqual({ provider: "anthropic", input: "fixture-callback" }); return json({ ok: true });
+      expect(route.request().postDataJSON()).toEqual({ provider: "orcarouter-oauth", input: "fixture-callback" }); return json({ ok: true });
     }
     if (path === "/api/connections/oauth/login/cancel") return json({ ok: true });
     return route.fulfill({ status: 404, json: { error: "Unexpected fixture operation" } });
@@ -47,8 +42,7 @@ test("providers share list and detail pages, preserve keys and sign-in, and have
   await expect(page.getByRole("heading", { name: "Connected providers" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Connect your first provider" })).toBeVisible();
   const picker = page.getByRole("main");
-  await expect(picker.getByRole("link", { name: /ChatGPT/ })).toBeVisible();
-  await expect(picker.getByRole("link", { name: /Anthropic/ })).toBeVisible();
+  await expect(picker.getByRole("link", { name: /OrcaRouter/ })).toBeVisible();
   await picker.getByRole("searchbox", { name: "Find a provider" }).fill("OpenCode");
   await expect(picker.getByRole("link")).toHaveCount(1);
   await picker.getByRole("link", { name: /OpenCode Go/ }).click();
@@ -64,14 +58,8 @@ test("providers share list and detail pages, preserve keys and sign-in, and have
   await page.screenshot({ path: "test-results/pointer-provider-desktop.png", fullPage: true });
   await page.goto("/providers");
   await expect(page.getByRole("link", { name: /OpenCode Go/ })).toContainText("Connected");
-  await expect(page.getByRole("link", { name: /Anthropic/ })).toHaveCount(0);
-  await page.goto("/providers/openai");
-  await page.getByRole("button", { name: "Connect account", exact: true }).click();
-  await expect(page.getByText("ABCD-EFGH", { exact: true })).toBeVisible(); expect(loginCount).toBe(1);
-  signedIn = true;
-  await expect(page.getByText("ABCD-EFGH", { exact: true })).not.toBeVisible({ timeout: 10000 });
-  await expect(page.locator(".provider-accounts")).toContainText("fixture@example.test");
-  await page.goto("/providers/anthropic");
+  await expect(page.getByRole("link", { name: /OrcaRouter/ })).toHaveCount(0);
+  await page.goto("/providers/orcarouter-oauth");
   await page.getByRole("button", { name: "Connect account", exact: true }).click();
   await expect(page.getByRole("link", { name: "Open sign-in page" })).toHaveAttribute("href", "https://provider.example.test/login");
   expect(oauthStarted).toBe(true);

@@ -16,7 +16,7 @@ const defined = readdirSync(definitions).filter(file => file.endsWith('.yaml')).
 const presets = [
   {id: 'openrouter', label: 'OpenRouter'},
   {id: 'anthropic-apikey', label: 'Anthropic (API key)'},
-  {id: 'codex', label: 'OpenAI Codex', oauthProvider: 'openai-codex'},
+  {id: 'example-sign-in', label: 'Example Sign-in', oauthProvider: 'example-account'},
 ];
 
 test('every provider definition is offered once, by its name; a custom endpoint as its account, last', () => {
@@ -40,13 +40,13 @@ test('every provider definition is offered once, by its name; a custom endpoint 
 test('providers the engine found read by their preset name; an owner-named endpoint is custom', () => {
   const choices = providerChoices([
     {providerId: 'ep_c', providerName: 'my-lab-endpoint'},
-    {providerId: 'ep_b', providerName: 'openai-codex'},
+    {providerId: 'ep_b', providerName: 'example-account'},
     {providerId: 'ep_a', providerName: 'openrouter'},
     {providerId: 'ep_d', providerName: 'anthropic-apikey'},
   ].map((row, index) => ({...row, id: `pa_${index}`})), presets, 'en');
   assert.deepEqual(choices, [
     {value: 'ep_d', providerId: 'ep_d', label: 'Anthropic', custom: false},
-    {value: 'ep_b', providerId: 'ep_b', label: 'OpenAI Codex', custom: false},
+    {value: 'ep_b', providerId: 'ep_b', label: 'Example Sign-in', custom: false},
     {value: 'ep_a', providerId: 'ep_a', label: 'OpenRouter', custom: false},
     {value: 'ep_c', providerId: 'ep_c', label: 'my-lab-endpoint', custom: true},
   ]);

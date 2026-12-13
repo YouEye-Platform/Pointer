@@ -24,6 +24,57 @@ disabled for managed engine processes. They must not inspect or change the
 operator's native client homes. Engine versions are upgraded by Pointer's
 deployment process, not independently by a background updater.
 
+## Which providers Pointer offers
+
+Pointer is shipped by a company to people who run it for their household, so it
+offers only providers whose terms let a product like it offer them:
+
+- metered API keys billed to the key's owner (OpenAI, Anthropic and Google API
+  keys, OpenRouter and the other routers and clouds);
+- plans whose terms allow any tool, used with the owner's own key (MiniMax,
+  OpenCode Go and Zen, Fireworks FirePass, Chutes and the like);
+- one sign-in that mints an ordinary metered key (OrcaRouter);
+- model servers on the owner's network (Ollama, vLLM, LM Studio, LiteLLM);
+- Custom endpoints the owner adds by address.
+
+Subscription sign-ins whose terms forbid other apps are not offered: ChatGPT,
+Claude, GitHub Copilot, Google's Antigravity, Cursor, the Grok sign-in and the
+like, and neither are coding plans whose terms forbid API or backend use. ChatGPT
+models are reached through an OpenAI API key. A provider that has both a metered
+API and such a plan is offered at its metered address only: Qwen Cloud's preset
+loses its token-plan choice and defaults to pay as you go, a connection at the
+token plan's address is refused, and one saved there is not usable and is
+deleted like an unoffered provider (`NOT_OFFERED_ENDPOINTS` in the same file).
+
+The list is `packages/contracts/src/offered-providers.ts`, one line per engine
+provider id with the provider's terms page beside it. It is an allowlist: a
+provider the engine adds in a later release stays hidden until someone reads its
+terms and adds its line. To offer a provider, check its terms allow a product
+like Pointer to offer it, then add one line with the link.
+
+Pointer's server applies the list to every engine answer the screens read
+(presets, sign-ins, key providers, connections and models) and refuses, with 403,
+a sign-in, a key or a new connection for a provider that is not on it. A provider
+on the list is usable, and its models are listed, only once it is set up: a key
+(or headers) for a key provider, at least one signed-in account that needs no new
+sign-in and is not paused for a sign-in, nothing for a server on the owner's
+network. A fresh owner therefore has no models until they add a provider. The
+rule is `connectionUsable` in the same file, used by the server's catalog and the
+web alike. The engine's built-in ChatGPT row stays in its configuration (the
+engine needs a default provider) but is never shown or usable.
+
+When an owner's engine starts, and on every catalog sync, Pointer deletes what the
+engine still stores for providers it no longer offers: their sign-ins, the
+ChatGPT accounts signed in through Pointer, and connections the owner added with
+their keys. A box updating to this release therefore loses those sign-ins and
+keys; API keys, model servers and Custom endpoints stay. Each removal is one
+server log line naming the provider and how many, never a token or an account.
+With nothing stored, the check only reads the engine's lists. (The engine's main
+ChatGPT slot holds a native Codex sign-in, which a managed engine never makes;
+the engine does not delete it, so Pointer leaves it, unused.) Saved group entries of a removed provider stay, with no live target, so
+a group routes to its next model and the entry works again if the provider is
+added back.
+
 ## Request boundary
 
 The integration passes Responses, Chat and Messages bodies to the engine
@@ -97,19 +148,26 @@ the engine has no `/v1/audio/speech`; every route refuses them.
 Pointer relays `POST /v1/images/generations`, `POST /v1/images/edits`,
 `POST /v1/audio/transcriptions`, `POST /v1/videos` and
 `GET /v1/videos/{id}[/content]` to the engine after the same key, group and
-kind checks as chat. The engine sends image and transcription jobs only through
-a ChatGPT sign-in (`openai`) or an OpenAI API key (`openai-apikey`), and picks
-between them itself: while the ChatGPT connection is on, every such job goes
-through it, and the API key is used only when that connection is off. The
-ChatGPT connection is the engine's default provider, which it refuses to pause,
-so on an ordinary instance these jobs go through the ChatGPT sign-in and an
-image or transcription model from an OpenAI API key cannot be used. A request
-cannot name the connection, so Pointer relays such a job only when the key's
-group offers the model through the connection the engine will use, and records
-usage against it. When the ChatGPT sign-in cannot serve an image generation (no
-account signed in, every account cooling down or signed out) and a Google
-Antigravity connection is on, the engine makes the image there instead; usage
-is still recorded against the ChatGPT connection. Its
+kind checks as chat. The engine sends image and transcription jobs through its
+ChatGPT connection (`openai`) whenever that is on, and through an OpenAI API key
+(`openai-apikey`, at OpenAI's own address `https://api.openai.com/v1`; the engine
+sends that provider's chat there too, whatever address it is given) only when it is off; it also refuses to turn off its default
+provider, which is `openai`, and to delete its last enabled provider. Pointer does not offer the ChatGPT connection, so
+while the owner's OpenAI API key is usable the catalog sync makes the key the
+engine's default and turns `openai` off; the engine keeps both across restarts.
+From then on any connection may be the engine's default, so before the
+connection that is the default is deleted or paused Pointer makes another enabled
+one the default (the OpenAI API key first), and puts it back when the engine then
+refuses the request for another reason (a group still routes to the provider).
+Only when it is the last enabled one does Pointer turn `openai` back on as the
+default; the engine first checks that ChatGPT's address is not a
+private one, so where the box's DNS blocks it the request is refused with
+`409` and asks for another provider first. A request to delete the `openai` row
+itself is refused. A request
+cannot name the connection, so Pointer relays an image or transcription job only
+when the key's group offers the model through a usable OpenAI API key, and
+records usage against it; without one the job is refused with
+`400 media_connection_unsupported`. The engine's
 `images.provider` setting for another endpoint exists only in its configuration
 file, not in the management API, so Pointer does not use it and refuses such a
 request with `media_connection_unsupported`. Video jobs go to any connection
@@ -176,8 +234,8 @@ invoke Pointer's former provider authentication/discovery handlers.
 
 ## Packaging and updates
 
-The dependency is pinned to published OpenCodex 2.100.19 (registry git head
-`202d93b9593928ba81e0323fbde30926f1449e4f`). No upstream source files are patched.
+The dependency is pinned to published OpenCodex 2.100.22 (registry git head
+`2f939dc8f2d7396d657bc025bf07ea276276c3e0`). No upstream source files are patched.
 Both build paths must retain the engine package, its worker entrypoint and all
 upstream runtime assets. The headless artifact carries Bun 1.4.5.
 
@@ -202,7 +260,9 @@ its routing history from the usage log. State written by 2.100.17 is read the
 same way by 2.100.12 and by 2.79.0: a provider with two keys, a combo, a custom
 model, a display name and model costs are all listed, and a request through the
 provider is answered.
-State written by 2.100.19 is read the same way by 2.100.17.
+State written by 2.100.19 is read the same way by 2.100.17, state written by
+2.100.21 the same way by 2.100.19, and state written by 2.100.22 the same way by
+2.100.21.
 
 2.100.17 keeps every management route and the configuration Pointer writes;
 its new settings are optional (more compaction instructions, denied models, a
@@ -216,6 +276,28 @@ on a command-line feature. The rest of 2.100.18 and 2.100.19 changes the
 desktop app, remote links, the advisor and provider adapters; a dispatched turn
 is now sent once only.
 
+2.100.20 and 2.100.21 keep the same management routes, the worker's `loadConfig`
+and `startServer`, the account store and the provider editor fields Pointer
+writes back. Their new settings are optional, among them an Ultra Fast account
+list, a switch for retrying refused replays, a revision on the compaction
+recovery setting and `creditsLast` in the Codex pool settings. The main Codex
+account's usage lock now stops at 98% of either window by default (the short
+window stopped at 90% before). The engine's own settings can lift that lock
+until the window resets; Pointer does not relay that setting. Provider rows may
+carry `nativeOnlyCompaction`, and request logs carry the engine's error code for
+image, search, audio and context requests.
+
+2.100.22 adds or changes no management route, worker export or dependency, and
+no new setting; at its first start it moves the engine's stored subagent model
+list to version 5 (a plain GPT-6.2 Astra there becomes GPT-6.3 Astra), which
+2.100.21 reads unchanged. It adds GPT-6.3 Astra to the model lists of providers
+that carry the GPT-6.2 models: on offered providers (an OpenAI API key,
+OpenRouter, TokenLab, Modelflare) it is listed like their other models; the
+sign-ins and coding services that also list it (the ChatGPT sign-in, Copilot,
+Devin, Kiro, CodeBuddy) are not offered, so it does not appear through them. The
+ChatGPT sign-in's GPT-5.6 ceiling drops to 872,000 tokens and the engine's
+default subagent models move to GPT-6.3 Astra; Pointer offers neither.
+
 Changes adopted with 2.100.12:
 
 - The engine can send usage telemetry once consent is given. Managed engines run
@@ -225,9 +307,6 @@ Changes adopted with 2.100.12:
 - `/api/config` provider rows carry presentation-only fields that
   `PUT /api/providers` refuses. The compatibility edit removes all of them
   before it writes a provider back.
-- Signing in to Google Antigravity needs `acknowledgeAntigravityRisk: true`.
-  The Providers screen sends it only after the person ticks the warning about
-  that provider's terms.
 
 ## Acceptance status
 

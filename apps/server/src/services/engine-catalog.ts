@@ -8,10 +8,12 @@ import { stageProviderInventorySnapshot, reconcileCatalog } from "./catalog-reco
 import { invalidateModelResolutionCache } from "./model-resolution";
 import { sourceSync } from "./source-sync";
 import { engineModelMetadata } from "./engine-model-metadata";
+import { alignMediaDefault, engineOffer, removeUnofferedConnections, usableConnections } from "./engine-connections";
 
 const providerSchema = z.object({
   name: z.string().min(1), adapter: z.string(), baseUrl: z.string(),
-  disabled: z.boolean().optional(),
+  disabled: z.boolean().optional(), hasApiKey: z.boolean().optional(), hasHeaders: z.boolean().optional(),
+  authMode: z.string().optional(),
 });
 const modelSchema = z.object({
   provider: z.string(), id: z.string().min(1), namespaced: z.string().min(1),
@@ -54,9 +56,21 @@ export async function syncEngineCatalog(owner: string, includeReference = true) 
   // Hold one engine lease while gathering both projections, including response
   // consumption. Invalid or failed discovery never erases the previous inventory.
   const inventory = await enginePool.run(owner, initialEngineConfig, async engine => {
-    const providers = await engine.providers();
-    if (!providers.ok) { await providers.body?.cancel(); throw new Error("Provider discovery failed"); }
-    const providerRows = z.array(providerSchema).parse(await providers.json());
+    // What the engine still stores for providers Pointer no longer offers goes first; it would never be usable.
+    await removeUnofferedConnections(engine).catch(() => console.log("[pointer] Stored connections of providers no longer offered could not be checked"));
+    const readProviders = async () => {
+      const providers = await engine.providers();
+      if (!providers.ok) { await providers.body?.cancel(); throw new Error("Provider discovery failed"); }
+      return z.array(providerSchema).parse(await providers.json());
+    };
+    let providerRows = await readProviders();
+    // Only a usable connection (an offered provider with a key, a working sign-in or a local server) has models.
+    const usable = await usableConnections(engine, providerRows, await engineOffer(engine));
+    // Image and transcription jobs: a failure here leaves them where they were and the next sync tries again; the
+    // models are still refreshed.
+    const aligned = await alignMediaDefault(engine, providerRows, usable)
+      .catch(() => { console.log("[pointer] The connection for image and transcription jobs could not be changed; the next sync tries again"); return true; });
+    if (aligned) providerRows = await readProviders();
     const readModels = async () => {
       const models = await engine.management("/api/models");
       if (!models.ok) { await models.body?.cancel(); throw new Error("Model discovery failed"); }
@@ -66,7 +80,7 @@ export async function syncEngineCatalog(owner: string, includeReference = true) 
     // Pointer groups alone decide which routes an app can use. The private
     // engine's discovery visibility must not introduce a second selection gate.
     let changed = false;
-    for (const provider of providerRows.filter(row => !row.disabled)) {
+    for (const provider of providerRows.filter(row => !row.disabled && usable.get(row.name))) {
       const rows = modelRows.filter(row => row.provider === provider.name);
       if (!rows.some(row => row.disabled) || rows.some(row => row.initialSelectionPending)) continue;
       const result = await engine.management("/api/model-visibility", { method: "PUT",
@@ -77,11 +91,12 @@ export async function syncEngineCatalog(owner: string, includeReference = true) 
       changed = true;
     }
     if (changed) modelRows = await readModels();
-    return Response.json({ providers: providerRows, models: modelRows });
+    return Response.json({ providers: providerRows, models: modelRows, usable: [...usable].filter(([, value]) => value).map(([name]) => name) });
   });
   const discovered = await inventory.json() as {
-    providers: z.infer<typeof providerSchema>[]; models: z.infer<typeof modelSchema>[];
+    providers: z.infer<typeof providerSchema>[]; models: z.infer<typeof modelSchema>[]; usable: string[];
   };
+  const usableNames = new Set(discovered.usable);
   const referenceOutput = await referenceOutputModalities();
   let count = 0;
   for (const provider of discovered.providers) {
@@ -94,7 +109,8 @@ export async function syncEngineCatalog(owner: string, includeReference = true) 
     )).limit(1);
     const providerId = bound?.providerId ?? identity("ep_", owner, provider.name);
     const accountId = bound?.id ?? identity("pa_", owner, provider.name);
-    const models = discovered.models.filter(row => row.provider === provider.name && !row.disabled);
+    // A connection that is not usable keeps its model identities (saved groups keep their entries) but offers none.
+    const models = usableNames.has(provider.name) ? discovered.models.filter(row => row.provider === provider.name && !row.disabled) : [];
     const records = await db.transaction(async tx => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"engine-catalog:" + owner}))`);
       if (!bound) await tx.insert(schema.providers).values({

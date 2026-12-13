@@ -1,3 +1,4 @@
+import { keyConnectionReady, offered, signInConnection } from "@pointer/contracts/offered-providers";
 import { api } from "./api";
 import { accountConnection } from "./provider-state";
 
@@ -10,10 +11,12 @@ type Model = { provider: string; id: string; namespaced: string; displayName?: s
 
 export type Inventory = { providers: Provider[]; presets: Preset[]; oauth: string[]; models: Model[] };
 
-/** Names for sign-in providers the engine lists only by id. */
+/** Names for providers the engine names only by id: ones Pointer no longer offers, which usage from before
+ *  can still name. */
 const KNOWN_NAMES: Record<string, string> = {
   "github-copilot": "GitHub Copilot", "google-antigravity": "Google Antigravity", "meta-muse": "Meta Muse",
   devin: "Devin", kiro: "Kiro", cursor: "Cursor", zed: "Zed", xai: "xAI", kimi: "Kimi", nous: "Nous Portal",
+  openai: "ChatGPT",
 };
 
 /** A readable form of a bare id: "some-provider" becomes "Some Provider". */
@@ -51,22 +54,26 @@ export async function inventory(): Promise<Inventory> {
     api.get<Model[]>("/api/connections/models"),
   ]);
   const presets = [...choices.providers];
-  for (const id of oauth.providers) if (!presets.some(row => row.oauthProvider === id))
+  // Endpoints the owner added and named (Custom): no preset or known name of the engine's.
+  const custom = new Set(providers.filter(provider => !knownProvider(presets, provider.name)).map(provider => provider.name));
+  // The server lists only the sign-ins Pointer offers (@pointer/contracts/offered-providers).
+  for (const id of oauth.providers) if (offered(id, "sign-in") && !presets.some(row => row.oauthProvider === id))
     presets.push({ id, label: KNOWN_NAMES[id] ?? readableId(id), adapter: "", baseUrl: "", auth: "oauth", oauthProvider: id });
   for (const provider of providers) if (!presets.some(row => row.id === provider.name || row.oauthProvider === provider.name))
     presets.push({ id: provider.name, label: provider.name, adapter: provider.adapter, baseUrl: provider.baseUrl, auth: "key" });
   for (const preset of presets) preset.label = providerDisplayName(preset);
   await Promise.all(providers.map(async provider => {
     const preset = presets.find(row => (row.oauthProvider || row.id) === provider.name);
-    if (preset?.auth === "forward" || preset?.auth === "oauth") {
+    // The same rule as the server's catalog (connectionUsable): a sign-in needs a usable account, a key provider a
+    // key, a Custom endpoint nothing.
+    if (signInConnection({ authMode: provider.authMode, preset })) {
       try {
-        const path = preset.auth === "forward" ? "/api/connections/codex-auth/accounts"
-          : `/api/connections/oauth/accounts?provider=${encodeURIComponent(provider.name)}`;
-        const result = await api.get<{ accounts?: Parameters<typeof accountConnection>[0] }>(path);
+        const result = await api.get<{ accounts?: Parameters<typeof accountConnection>[0] }>(
+          `/api/connections/oauth/accounts?provider=${encodeURIComponent(provider.name)}`);
         provider.connection = accountConnection(result.accounts ?? []);
       } catch { provider.connection = { setup: true, label: "Connection status unavailable" }; }
     } else {
-      const setup = Boolean(provider.hasApiKey || provider.hasHeaders || provider.authMode === "none" || preset?.auth === "local" || preset?.keyOptional);
+      const setup = keyConnectionReady({ ...provider, preset, custom: custom.has(provider.name) });
       provider.connection = { setup, label: setup ? "Connected" : "Key required" };
     }
     if (provider.disabled) provider.connection = { ...provider.connection, label: "Disabled" };
