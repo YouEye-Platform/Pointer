@@ -64,8 +64,6 @@ Generated TypeScript types live in
 |---|---|---|
 | GET | `/` | List active providers (`+ hasOwnKey, modelCount`); the count includes only routes linked to the active catalog generation |
 | GET | `/manifests` | Available manifest catalog |
-| POST | `/from-manifest` | `{ manifestId, apiKey?, label?, baseUrl? }` — creates another account; OAuth manifests omit the key; custom endpoints are public HTTPS only |
-| POST | `/import` | `{ yaml }` — import a custom manifest |
 | GET | `/:id` | Provider detail incl. current active-generation models |
 | DELETE | `/:id` | Remove provider (cascades keys) |
 | POST | `/:id/keys` | `{ apiKey, label }` — add/update key |

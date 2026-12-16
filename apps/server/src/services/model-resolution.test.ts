@@ -135,25 +135,42 @@ describe("hidden positional model aliases", () => {
     const index = buildModelIndex([image, chat, voice, small], [image, chat, voice, small]);
     expect(index.routesByName.get("default")?.modelId).toBe("gpt-5.5");
     expect(index.routesByName.get("secondary")?.modelId).toBe("gpt-5.5-mini");
-    expect(index.routesByName.has("utility")).toBe(false);
+    // Two chat models: the empty utility slot answers with the default model.
+    expect(index.routesByName.get("utility")?.modelId).toBe("gpt-5.5");
     expect(index.routesByName.get("image maker")?.kind).toBe("image");
     expect(index.advertisedModels.map(entry => entry.kind)).toEqual(["image", "chat", "speech", "chat"]);
   });
 
-  test("creates aliases only for available group slots", () => {
+  test("a slot the group has no model for answers with the default model", () => {
     const first = indexInput("First", "first", "provider-a");
     const second = indexInput("Second", "second", "provider-b");
+    const third = indexInput("Third", "third", "provider-c");
 
     const empty = buildModelIndex([], []);
     expect(empty.routesByName.size).toBe(0);
 
     const one = buildModelIndex([first], [first]);
-    expect(one.routesByName.get("opus")?.modelId).toBe("first");
-    expect(one.routesByName.has("sonnet")).toBe(false);
+    for (const alias of ["opus", "default", "sonnet", "secondary", "haiku", "utility"])
+      expect(one.routesByName.get(alias)?.modelId).toBe("first");
 
     const two = buildModelIndex([first, second], [first, second]);
+    expect(two.routesByName.get("default")?.modelId).toBe("first");
     expect(two.routesByName.get("sonnet")?.modelId).toBe("second");
-    expect(two.routesByName.has("haiku")).toBe(false);
+    expect(two.routesByName.get("secondary")?.modelId).toBe("second");
+    expect(two.routesByName.get("haiku")?.modelId).toBe("first");
+    expect(two.routesByName.get("utility")?.modelId).toBe("first");
+
+    const three = buildModelIndex([first, second, third], [first, second, third]);
+    expect(["default", "secondary", "utility"].map(alias => three.routesByName.get(alias)?.modelId)).toEqual(["first", "second", "third"]);
+  });
+
+  test("an unadvertised first slot leaves the empty slots empty too", () => {
+    const first = indexInput("First", "first", "provider-a");
+    const second = indexInput("Second", "second", "provider-b");
+    const index = buildModelIndex([second], [first, second]);
+    expect(index.routesByName.has("default")).toBe(false);
+    expect(index.routesByName.get("secondary")?.modelId).toBe("second");
+    expect(index.routesByName.has("utility")).toBe(false);
   });
 
   test("does not assign role aliases to custom or provider-toggled advertised models", () => {
@@ -163,7 +180,8 @@ describe("hidden positional model aliases", () => {
     const index = buildModelIndex([group, custom, toggled], [group]);
 
     expect(index.routesByName.get("default")?.modelId).toBe("group");
-    expect(index.routesByName.has("secondary")).toBe(false);
+    // The one group model answers the empty slots; custom and toggled models never take one.
+    expect(index.routesByName.get("secondary")?.modelId).toBe("group");
     expect(index.routesByName.get("custom")?.modelId).toBe("custom");
     expect(index.routesByName.get("provider-c/toggled")?.modelId).toBe("toggled");
   });

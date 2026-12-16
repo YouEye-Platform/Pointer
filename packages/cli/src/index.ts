@@ -4,6 +4,7 @@
 // command a live smoke test of the running server).
 import { loadConfig, saveConfig, configPath, type CliConfig } from "./config";
 import { displayRelease, releaseLine } from "./version";
+import { parseProviderFile, problemText, replacingProviderBody, toEngineProvider } from "@pointer/contracts/provider-file";
 
 // Shown in YouEye's numbering ("0.7"); `pointer version --verbose` prints the full line (0.7.0).
 const LINE = releaseLine();
@@ -37,6 +38,20 @@ function parseArgs(argv: string[]): Args {
     }
   }
   return out;
+}
+
+/**
+ * A switch such as `--replace` or `--with-key`. parseArgs takes the word after a flag as its value, so a word that is
+ * not yes or no (`--with-key custom-lab`) is the positional argument it took: it goes back there.
+ */
+function switchOn(args: Args, name: string): boolean {
+  const value = args.flags[name];
+  if (typeof value !== "string") return value === true;
+  if (/^(true|yes|1)$/i.test(value)) return true;
+  if (/^(false|no|0)$/i.test(value)) return false;
+  args._.push(value);
+  args.flags[name] = true;
+  return true;
 }
 
 function flag(args: Args, name: string): string | undefined {
@@ -148,7 +163,7 @@ async function cmdBootstrap(args: Args, cfg: CliConfig) {
   console.log(`  instance: ${instanceId}`);
   console.log(`  api key:  ${key.key}`);
   console.log(`  (saved to ${configPath()})`);
-  console.log("\nnext: add a provider ->  pointer provider add <manifestId> --key <provider-key>");
+  console.log("\nnext: add a provider ->  pointer provider add --file <provider.yaml>, or in Settings → AI → Providers");
 }
 
 async function cmdLogin(args: Args, cfg: CliConfig) {
@@ -166,39 +181,77 @@ async function cmdWhoami(_args: Args, cfg: CliConfig) {
   console.log(`${me.name} <${me.email}>  role=${me.role}  id=${me.id}`);
 }
 
+const PROVIDER_USAGE = "usage: pointer provider <list|add --file <path> [--replace]|export <name> [--with-key]>";
+
 async function cmdProvider(args: Args, cfg: CliConfig) {
   const sub = args._[0];
-  if (sub === "manifests") {
-    const manifests = await api(cfg, "/api/providers/manifests", { token: requireToken(cfg) });
-    for (const m of manifests) {
-      console.log(`  ${String(m.id).padEnd(18)} ${m.name}  [${m.type}]`);
-    }
-    return;
-  }
   if (sub === "list") {
-    const providers = await api(cfg, "/api/providers", { token: requireToken(cfg) });
+    const providers = await api(cfg, "/api/connections/providers", { token: requireToken(cfg) });
     if (!providers.length) {
-      console.log("no active providers — add one with `pointer provider add <manifestId> --key <key>`");
+      console.log("no providers yet — add one in Settings → AI → Providers, or with `pointer provider add --file <provider.yaml>`");
       return;
     }
     for (const p of providers) {
-      const keyState = p.hasKey ? "key✓" : "no-key";
-      console.log(`  ${String(p.id).padEnd(18)} ${p.name}  [${keyState}]`);
+      const state = [p.app ? `from the ${p.app.name} app` : "", p.hasApiKey ? "key" : "", p.disabled ? "paused" : ""].filter(Boolean).join(", ");
+      console.log(`  ${String(p.name).padEnd(24)} ${p.baseUrl ?? ""}${state ? `  [${state}]` : ""}`);
     }
     return;
   }
   if (sub === "add") {
-    const manifestId = args._[1] || die("usage: pointer provider add <manifestId> --key <apiKey> [--label L]");
-    const apiKey = flag(args, "key") || die("--key <provider-api-key> is required");
-    const label = flag(args, "label") || "Default";
-    const res = await api(cfg, "/api/providers/from-manifest", {
-      token: requireToken(cfg),
-      body: { manifestId, apiKey, label },
-    });
-    console.log(`provider '${manifestId}' added (id=${res.id ?? manifestId}); model sync triggered.`);
+    // A provider file (youeye.ai-provider.v1): each entry becomes the engine provider `custom-<id>`.
+    const replace = switchOn(args, "replace");
+    const path = flag(args, "file");
+    if (!path || args._[1]) die("usage: pointer provider add --file <path> [--replace]   (a youeye.ai-provider.v1 file; - reads standard input)");
+    let source: string;
+    try { source = path === "-" ? await Bun.stdin.text() : await Bun.file(path).text(); }
+    catch { die(`cannot read ${path}`); }
+    const parsed = parseProviderFile(source);
+    if (!parsed.ok) {
+      console.error(`error: ${path} is not a provider file this version can add:`);
+      for (const problem of parsed.problems) console.error(`  ${problem.path || "(the file)"}: ${problemText(problem)}`);
+      process.exit(1);
+    }
+    const token = requireToken(cfg);
+    const existing = new Set((await api(cfg, "/api/connections/providers", { token }) as Array<{ name: string }>).map(row => row.name));
+    let changed = 0;
+    let failed = 0;
+    for (const entry of parsed.file.providers) {
+      const body = toEngineProvider(entry);
+      const there = existing.has(body.name);
+      if (there && !replace) {
+        console.log(`  skipped ${body.name}: a provider with this name exists (--replace replaces it; its saved key stays unless the file has one)`);
+        continue;
+      }
+      // One refused entry does not stop the others; the ones saved still get their models read.
+      const response = await request(cfg, "/api/connections/providers", { token, body: there ? replacingProviderBody(body) : body });
+      if (!response.ok) {
+        const detail = await response.json().then((value: any) => value?.error?.message || value?.error, () => undefined);
+        console.error(`  failed ${body.name}: ${typeof detail === "string" ? detail : `${response.status} ${response.statusText}`}`);
+        failed++;
+        continue;
+      }
+      await response.body?.cancel();
+      console.log(`  ${there ? "replaced" : "added"} ${body.name} (${entry.name})`);
+      changed++;
+    }
+    if (changed) {
+      await api(cfg, "/api/connections/sync", { token, body: {} });
+      console.log(`${changed} provider${changed === 1 ? "" : "s"} saved; models read again.`);
+    }
+    if (failed) process.exit(1);
     return;
   }
-  die("usage: pointer provider <manifests|list|add>");
+  if (sub === "export") {
+    const withKey = switchOn(args, "with-key");
+    const name = args._[1];
+    if (!name || args._[2]) die("usage: pointer provider export <name> [--with-key]   (prints the provider file)");
+    const result = await api(cfg, "/api/connections/provider-file", {
+      token: requireToken(cfg), body: { name, withKey },
+    });
+    process.stdout.write(result.file);
+    return;
+  }
+  die(PROVIDER_USAGE);
 }
 
 async function cmdModels(_args: Args, cfg: CliConfig) {
@@ -290,10 +343,11 @@ Setup
   version [--verbose]                    Show the version (0.7); --verbose: the full line (0.7.0)
 
 Providers
-  provider manifests                     List available provider manifests
-  provider list                          List active providers
-  provider add <manifestId> --key KEY [--label L]
-                                         Add a provider from a manifest (triggers model sync)
+  provider list                          List your providers
+  provider add --file PATH [--replace]   Add the providers of a provider file (youeye.ai-provider.v1);
+                                         --replace replaces ones with the same name
+  provider export NAME [--with-key]      Print a provider you added (Custom) as a provider file;
+                                         its key only with --with-key
 
 Proxy (uses the saved ptr_ key)
   models                                 List models available to your key

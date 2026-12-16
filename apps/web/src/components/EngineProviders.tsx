@@ -12,6 +12,7 @@ import { ProviderOperations } from "./ProviderOperations";
 import { ProviderSettings } from "./ProviderSettings";
 import { ProviderModelControls } from "./ProviderModelControls";
 import { ProviderAccounts } from "./ProviderAccounts";
+import { AddFromFile, SaveAsFile } from "./ProviderFile";
 import { IconAvatar } from "@/components/IconAvatar";
 import { Modal } from "@/components/Modal";
 import { inventory, type Preset, type Inventory } from "@/lib/provider-inventory";
@@ -37,12 +38,13 @@ const wayOf = (preset: Preset) => preset.auth === "oauth" ? "Signed-in account" 
 const COMMON_KEY_PROVIDERS = new Set(["openai-apikey", "anthropic-apikey", "google", "mistral", "openrouter", "deepseek", "groq", "azure-openai"]);
 
 /** Providers grouped by how they connect, as a compact list of names; each one opens its page. */
-function ProviderChoices({ presets, connected, query, onChoose }: { presets: Preset[]; connected: (preset: Preset) => boolean; query: string; onChoose?: () => void }) {
+function ProviderChoices({ presets, connected, query, onChoose, onAddFile }: { presets: Preset[]; connected: (preset: Preset) => boolean; query: string; onChoose?: () => void; onAddFile?: () => void }) {
   const translateInterface = usePointerTranslations();
   const number = (value: number) => new Intl.NumberFormat(translateInterface.locale).format(value);
   const [expanded, setExpanded] = useState<string[]>([]);
   const searching = Boolean(query.trim());
-  const matches = presets.filter(row => `${row.label} ${row.id}`.toLowerCase().includes(query.trim().toLowerCase()));
+  // A provider an app brings comes with the app: it is never one to add here.
+  const matches = presets.filter(row => !row.app && `${row.label} ${row.id}`.toLowerCase().includes(query.trim().toLowerCase()));
   if (!matches.length) return <p role="status" className="muted">{translateInterface("No providers match your search.")}</p>;
   return <div className="provider-ways">{WAYS.map(way => {
     const rows = matches.filter(way.match).sort((a, b) => a.label.localeCompare(b.label));
@@ -55,7 +57,11 @@ function ProviderChoices({ presets, connected, query, onChoose }: { presets: Pre
       <div className="choice-grid">{shown.map(preset => <Link key={preset.id} className="choice" href={`/providers/${encodeURIComponent(preset.id)}`} onClick={onChoose}>
         <IconAvatar iconKey={preset.id} name={preset.label} size={24} />
         <span><strong>{preset.label}</strong>{connected(preset) && <small>{translateInterface("Connected")}</small>}</span>
-      </Link>)}</div>
+      </Link>)}
+        {way.heading === "On your network" && onAddFile && <button type="button" className="choice" onClick={onAddFile}>
+          <Icon name="file-up" size={24} />
+          <span><strong>{translateInterface("Add from a file")}</strong><small>{translateInterface("A provider file (.yaml or .json)")}</small></span>
+        </button>}</div>
       {short && <button type="button" className="btn-quiet btn-sm provider-way-more" onClick={() => setExpanded(list => [...list, way.heading])}><Icon name="chevron" size={16} />{translateInterface("Show all {count}", {count: number(rows.length)})}</button>}
     </section>;
   })}</div>;
@@ -72,6 +78,7 @@ export function Providers() {
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
   const [addSearch, setAddSearch] = useState("");
+  const [fromFile, setFromFile] = useState(false);
   const load = useCallback(async () => { setError(""); setData(await inventory()); }, []);
   useEffect(() => { void load().catch(() => setError(translateInterface("The request could not finish. Try again."))); }, [load, translateInterface]);
   async function refresh() {
@@ -90,6 +97,8 @@ export function Providers() {
   const first = attention[0];
   const firstFix = first ? connectionFix(connected(first)?.connection?.label) : undefined;
   const openAdd = () => { setAddSearch(""); setAdding(true); };
+  const openFile = () => { setAdding(false); setNotice(""); setFromFile(true); };
+  const reload = () => void load().catch(() => setError(translateInterface("The request could not finish. Try again.")));
 
   return <div className="page providers">
     <PageHeader title={translateInterface("Providers")} description={translateInterface("Connect a provider, then add its models to groups for your apps.")}
@@ -106,7 +115,7 @@ export function Providers() {
       : configured.length === 0
         ? <Section id="choose" title={translateInterface("Connect your first provider")} description={translateInterface("A provider is where the AI models run: a service you have an API key for, or a model server on your network.")}>
             <div className="search-input provider-search"><Icon name="search" /><label className="sr-only" htmlFor="first-provider-search">{translateInterface("Find a provider")}</label><input id="first-provider-search" type="search" value={addSearch} onChange={event => setAddSearch(event.target.value)} placeholder={translateInterface("Search providers")} /></div>
-            <ProviderChoices presets={data.presets} connected={() => false} query={addSearch} />
+            <ProviderChoices presets={data.presets} connected={() => false} query={addSearch} onAddFile={openFile} />
           </Section>
         : <Section id="connected" title={translateInterface("Connected providers")} description={translateInterface("{count} providers, {models} discovered models. Open one to manage its accounts, models and prices.", {count: configured.length, models: data.models.length})}>
             {configured.length > 5 && <div className="search-input"><Icon name="search" /><label className="sr-only" htmlFor="provider-search">{translateInterface("Find a provider")}</label><input id="provider-search" type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder={translateInterface("Find a provider")} /></div>}
@@ -117,8 +126,8 @@ export function Providers() {
               const fix = connectionFix(label);
               const count = data.models.filter(model => model.provider === providerName(preset)).length;
               return <li key={preset.id}><Link className="list-row wide" href={`/providers/${encodeURIComponent(preset.id)}`}>
-                <span className="row-lead"><IconAvatar iconKey={preset.id} name={preset.label} size={28} /></span>
-                <span className="row-main"><strong>{preset.label}</strong><span className="row-sub">{translateInterface(wayOf(preset))}{row?.baseUrl && preset.auth === "local" ? <>, <span className="mono">{row.baseUrl}</span></> : null}</span></span>
+                <span className="row-lead"><IconAvatar iconKey={preset.app ? undefined : preset.id} src={preset.app?.icon} name={preset.label} size={28} /></span>
+                <span className="row-main"><strong>{preset.label}</strong><span className="row-sub">{preset.app ? translateInterface("From the {app} app", {app: preset.app.name}) : translateInterface(wayOf(preset))}{row?.baseUrl && preset.auth === "local" ? <>, <span className="mono">{row.baseUrl}</span></> : null}</span></span>
                 <span className="row-meta"><StateWord tone={connectionTone(label)}>{translateInterface(label)}</StateWord><span>{translateInterface("{count} discovered models", {count})}</span></span>
                 {fix ? <span className="row-end"><span className="btn btn-sm">{translateInterface(fix)}</span></span> : <Icon name="right" className="row-chevron" />}
               </Link></li>;
@@ -129,9 +138,11 @@ export function Providers() {
       <div className="form-stack">
         <p className="muted">{translateInterface("Choose how you want to connect. Your existing accounts are kept.")}</p>
         <div className="search-input"><Icon name="search" /><label className="sr-only" htmlFor="add-provider-search">{translateInterface("Find a provider")}</label><input id="add-provider-search" type="search" value={addSearch} onChange={event => setAddSearch(event.target.value)} placeholder={translateInterface("Search providers")} /></div>
-        {data && <ProviderChoices presets={data.presets} connected={preset => Boolean(connected(preset)?.connection?.setup)} query={addSearch} onChoose={() => setAdding(false)} />}
+        {data && <ProviderChoices presets={data.presets} connected={preset => Boolean(connected(preset)?.connection?.setup)} query={addSearch} onChoose={() => setAdding(false)} onAddFile={openFile} />}
       </div>
     </Modal>}
+    {fromFile && data && <AddFromFile existing={new Set(data.providers.map(row => row.name))} onClose={() => { setFromFile(false); reload(); }}
+      onAdded={count => { setFromFile(false); setNotice(translateInterface("{count} providers added from the file. Add their models to groups to use them in your apps.", {count})); reload(); }} />}
   </div>;
 }
 
@@ -146,10 +157,12 @@ export function ProviderDetail({ id }: { id: string }) {
   const [endpoint, setEndpoint] = useState(""); const [adapter, setAdapter] = useState("openai-chat");
   const [privateNetwork, setPrivateNetwork] = useState(false); const [videoJobs, setVideoJobs] = useState(false);
   const [flow, setFlow] = useState<Login | null>(null); const [code, setCode] = useState(""); const [search, setSearch] = useState("");
+  const [saving, setSaving] = useState(false);
   const preset = data?.presets.find(row => row.id === id);
   const provider = preset ? providerName(preset) : id;
   const current = data?.providers.find(row => row.name === provider);
   const auth = preset?.auth ?? "key";
+  const fromApp = current?.app;
   const signIn = auth === "oauth";
   const load = useCallback(async () => {
     setError(""); const next = await inventory(); setData(next);
@@ -260,10 +273,14 @@ export function ProviderDetail({ id }: { id: string }) {
 
   return <div className="page provider-detail">
     <PageHeader back={{ href: "/providers", label: translateInterface("Providers") }} title={preset?.label || id}
-      leading={preset && <IconAvatar iconKey={preset.id} name={preset.label} size={40} />}
+      leading={preset && <IconAvatar iconKey={fromApp ? undefined : preset.id} src={fromApp?.icon} name={preset.label} size={40} />}
       meta={stateLabel ? <StateWord tone={connectionTone(stateLabel)}>{translateInterface(stateLabel)}</StateWord> : data && preset ? <StateWord icon="plug">{translateInterface("Not connected")}</StateWord> : undefined}
-      description={!data || !preset ? undefined : current ? translateInterface("{way}, {count} discovered models", {way: translateInterface(wayOf(preset)), count: allModels.length}) : undefined}
-      actions={current && <button type="button" disabled={Boolean(busy) || !data} onClick={() => void perform("refresh", refresh)}><Icon name="refresh" size={16} />{busy === "refresh" ? translateInterface("Refreshing models…") : translateInterface("Refresh models")}</button>} />
+      description={!data || !preset ? undefined : current ? translateInterface("{way}, {count} discovered models", {way: fromApp ? translateInterface("From the {app} app", {app: fromApp.name}) : translateInterface(wayOf(preset)), count: allModels.length}) : undefined}
+      actions={current && <>
+        {current.custom && <button type="button" disabled={Boolean(busy)} onClick={() => setSaving(true)}><Icon name="download" size={16} />{translateInterface("Save as a file")}</button>}
+        <button type="button" disabled={Boolean(busy) || !data} onClick={() => void perform("refresh", refresh)}><Icon name="refresh" size={16} />{busy === "refresh" ? translateInterface("Refreshing models…") : translateInterface("Refresh models")}</button>
+      </>} />
+    {saving && current && <SaveAsFile name={current.name} label={preset?.label || current.name} hasKey={current.hasApiKey} hasHeaders={Boolean(current.hasHeaders)} onClose={() => setSaving(false)} />}
     {error && <div className="notice danger" role="alert"><Icon name="fail" /><div>{error}{!data && <button type="button" className="btn-sm" onClick={() => void load().catch(() => setError(translateInterface("The request could not finish. Try again.")))}>{translateInterface("Retry loading provider")}</button>}</div></div>}
     {notice && <div className="notice success" role="status"><Icon name="ok" /><div>{notice}</div></div>}
     {current && fix && preset && <Banner title={stateLabel === "Sign-in required" ? translateInterface("Sign in again to use {provider}", {provider: preset.label}) : translateInterface("{provider} needs attention", {provider: preset.label})}
@@ -274,7 +291,11 @@ export function ProviderDetail({ id }: { id: string }) {
       : !preset ? <EmptyState icon="plug" title={translateInterface("Provider not found")} actions={<Link className="btn btn-primary" href="/providers">{translateInterface("Open providers")}</Link>}><p>{translateInterface("Provider not found. Choose a provider or add a custom endpoint.")}</p></EmptyState>
       : <>
         {!current && !signIn && keyForm}
-        {(current || signIn) && <Section id="accounts" title={!current ? translateInterface("Connect {provider}", {provider: preset.label}) : signIn ? translateInterface("Accounts") : translateInterface("Keys")} description={!current ? translateInterface("Sign in with an account you already have. Your apps can then use its models.") : signIn ? translateInterface("Signed-in accounts Pointer may use for this provider. With more than one, Pointer moves to the next when one runs out of quota.") : translateInterface("Keys Pointer may use for this provider. With more than one, Pointer moves to the next when one runs out of quota.")}>
+        {fromApp && <Section id="app" title={translateInterface("The {app} app", {app: fromApp.name})}
+          description={translateInterface("This provider comes with the {app} app in the Market, for everyone the app lets in. Remove the app in the Market to remove it.", {app: fromApp.name})}>
+          {fromApp.state === "stopped" && <p><StateWord>{translateInterface("The app is stopped")}</StateWord> <span className="help">{translateInterface("Its models are unavailable until the app runs again.")}</span></p>}
+        </Section>}
+        {(current || signIn) && !fromApp && <Section id="accounts" title={!current ? translateInterface("Connect {provider}", {provider: preset.label}) : signIn ? translateInterface("Accounts") : translateInterface("Keys")} description={!current ? translateInterface("Sign in with an account you already have. Your apps can then use its models.") : signIn ? translateInterface("Signed-in accounts Pointer may use for this provider. With more than one, Pointer moves to the next when one runs out of quota.") : translateInterface("Keys Pointer may use for this provider. With more than one, Pointer moves to the next when one runs out of quota.")}>
           <ProviderAccounts provider={provider} auth={auth} configured={Boolean(current)} revision={revision} onChanged={refresh} onReauthenticate={account => {
             void perform("login", async () => {
               setFlow(await api.post<Login>("/api/connections/oauth/login", { provider, accountId: account.id, reauth: true, addAccount: true, openBrowser: false }));
@@ -285,13 +306,13 @@ export function ProviderDetail({ id }: { id: string }) {
                 <div className="disclosure-body">{signIn && <p className="help">{translateInterface("Sign in with a second account to share the load.")}</p>}{signIn ? signInFlow : keyForm}</div></details>
             : signIn ? signInFlow : keyForm}
         </Section>}
-        {current && <ProviderOperations name={provider} disabled={current.disabled === true} onChanged={refresh} />}
-        {current && <Section id="models" title={translateInterface("Models")} description={translateInterface("All discovered models are available to add to groups. Your apps can only use models in their assigned group.")} actions={<Link className="btn btn-quiet" href="/models">{translateInterface("Open model catalog")}</Link>}>
+        {current && <ProviderOperations name={provider} disabled={fromApp ? fromApp.paused : current.disabled === true} onChanged={refresh} />}
+        {current && !(fromApp?.state === "stopped") && <Section id="models" title={translateInterface("Models")} description={translateInterface("All discovered models are available to add to groups. Your apps can only use models in their assigned group.")} actions={<Link className="btn btn-quiet" href="/models">{translateInterface("Open model catalog")}</Link>}>
           {allModels.length > 8 && <div className="search-input"><Icon name="search" /><label className="sr-only" htmlFor="provider-model-search">{translateInterface("Find a model")}</label><input id="provider-model-search" type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder={translateInterface("Find a model")} /></div>}
           {models.length === 0 ? <EmptyState icon="box" title={current ? translateInterface("No models found") : translateInterface("No models yet")}><p>{current ? translateInterface("No models found. Refresh models or check this provider's account.") : translateInterface("Connect an account to discover its models.")}</p></EmptyState> :
             <ul className="list model-rows">{models.map(row => <li key={row.namespaced}><div className="list-row no-lead"><span className="row-main"><strong>{modelLabel(row)}</strong><span className="row-sub mono">{row.id}</span></span></div></li>)}</ul>}
         </Section>}
-        {current && <Section id="advanced" title={translateInterface("Advanced")} description={translateInterface("Per-model settings for this provider. Most households never need them.")}>
+        {current && !fromApp && <Section id="advanced" title={translateInterface("Advanced")} description={translateInterface("Per-model settings for this provider. Most households never need them.")}>
           <div className="panels">
             <ProviderSettings name={provider} models={allModels} onChanged={refresh} />
             <ProviderModelControls key={provider} name={provider} models={allModels} onChanged={refresh} />

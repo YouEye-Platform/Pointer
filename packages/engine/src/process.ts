@@ -43,6 +43,7 @@ export class EngineProcess {
     private admissionToken: string,
     private generation = randomBytes(16).toString("hex"),
     private startedAt = new Date().toISOString(),
+    private configPath = "",
   ) {}
 
   static async start(stateDirectory: string, initialConfig: EngineConfig): Promise<EngineProcess> {
@@ -118,7 +119,7 @@ export class EngineProcess {
         };
         child.once("error", fail); child.once("exit", exit); child.on("message", message);
       });
-      const handle = new EngineProcess(child, `http://127.0.0.1:${port}`, adminToken, admissionToken, generation, startedAt);
+      const handle = new EngineProcess(child, `http://127.0.0.1:${port}`, adminToken, admissionToken, generation, startedAt, configPath);
       const response = await fetch(`${handle.address}/readyz`, { signal: AbortSignal.timeout(5000) });
       if (!response.ok) throw new Error("Engine did not report ready");
       return handle;
@@ -197,6 +198,24 @@ export class EngineProcess {
     if (!response.ok) return undefined;
     const config = await response.json() as { defaultProvider?: unknown };
     return typeof config.defaultProvider === "string" ? config.defaultProvider : undefined;
+  }
+
+  /**
+   * A provider's key and extra headers as the engine keeps them (the engine never returns them over its API), for the
+   * owner who saves the provider as a file with its key. The active key, else the first key of its pool still on.
+   */
+  async providerSecrets(name: string): Promise<{ key?: string; headers?: Record<string, string> }> {
+    if (!this.configPath) return {};
+    const saved = JSON.parse(await readFile(this.configPath, "utf8")) as { providers?: Record<string, Record<string, unknown>> };
+    const row = saved.providers && Object.hasOwn(saved.providers, name) ? saved.providers[name]! : undefined;
+    if (!row) return {};
+    const pool = Array.isArray(row.apiKeyPool) ? row.apiKeyPool as Array<{ key?: unknown; disabled?: unknown }> : [];
+    const key = typeof row.apiKey === "string" && row.apiKey ? row.apiKey
+      : pool.find(entry => typeof entry?.key === "string" && entry.key && entry.disabled !== true)?.key as string | undefined;
+    const headers = row.headers && typeof row.headers === "object" && !Array.isArray(row.headers)
+      ? Object.fromEntries(Object.entries(row.headers as Record<string, unknown>).filter((pair): pair is [string, string] => typeof pair[1] === "string"))
+      : undefined;
+    return { ...(key ? { key } : {}), ...(headers && Object.keys(headers).length ? { headers } : {}) };
   }
 
   private async request(path: string, init: RequestInit, management: boolean) {

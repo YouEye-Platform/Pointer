@@ -1,0 +1,538 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { and, asc, eq } from "drizzle-orm";
+import { Hono } from "hono";
+import { createStandaloneApp } from "../app";
+import { db, schema } from "../db";
+import type { ManagementPrincipal } from "../middleware/auth";
+import {
+  deleteAppProvider, processAppProviderOwner, putAppProvider, resyncAppProviderModels, runAppProviderQueue, type AppProviderRunner,
+  type PutAppProviderBody,
+} from "./app-providers";
+import { enginePool, initialEngineConfig } from "./engine";
+import { syncEngineCatalog } from "./engine-catalog";
+import { drainUsageWrites } from "./usage-telemetry";
+import { parseProviderFile, replacingProviderBody, toEngineProvider } from "@pointer/contracts/provider-file";
+
+const enabled = process.env.POINTER_ENGINE_POSTGRES_TEST === "1";
+if (enabled && !new URL(process.env.DATABASE_URL!).pathname.endsWith("/pointer_engine_test"))
+  throw new Error("Engine PostgreSQL acceptance requires its disposable test database");
+const check = enabled ? test : test.skip;
+
+const ISSUER = "https://id.box.test";
+const KEY = "sk-fixture-app-provider-key";
+const servers: Array<ReturnType<typeof Bun.serve>> = [];
+const logged: string[] = [];
+const restoreLogs: Array<() => void> = [];
+let principal: ManagementPrincipal;
+
+/** A stand-in for an app's OpenAI-compatible API: its model list can change and it can be down. */
+function fakeApp(options: { models: string[]; key?: string }) {
+  const state = { models: options.models, down: false, chats: [] as string[], keys: [] as string[] };
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    state.keys.push(request.headers.get("authorization") ?? "");
+    if (state.down) return new Response("down", { status: 503 });
+    if (options.key && request.headers.get("authorization") !== `Bearer ${options.key}`) return Response.json({ error: "no key" }, { status: 401 });
+    const path = new URL(request.url).pathname;
+    if (path === "/v1/models") return Response.json({ object: "list", data: state.models.map(id => ({ id, object: "model" })) });
+    if (path === "/v1/chat/completions") {
+      const body = await request.json() as { model: string; stream?: boolean };
+      state.chats.push(body.model);
+      return Response.json({ id: "chatcmpl-app", object: "chat.completion", created: 1, model: body.model,
+        choices: [{ index: 0, message: { role: "assistant", content: `answered by ${body.model}` }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 3, completion_tokens: 3, total_tokens: 6 } });
+    }
+    return new Response("not served", { status: 404 });
+  } });
+  servers.push(server);
+  return { state, url: `http://127.0.0.1:${server.port}/v1` };
+}
+
+/** The engine runner the queue uses, counting each engine it reaches and failing the owners in `failing`. */
+function countingRunner() {
+  const runs: string[] = [];
+  const failing = new Set<string>();
+  const runner: AppProviderRunner = {
+    run: (owner, action) => {
+      runs.push(owner);
+      if (failing.has(owner)) return Promise.reject(new Error("fixture engine failure"));
+      return enginePool.run(owner, initialEngineConfig, action);
+    },
+    sync: owner => syncEngineCatalog(owner, false),
+  };
+  return { runs, failing, runner };
+}
+
+const userOf = async (sub: string) => (await db.select().from(schema.users)
+  .where(and(eq(schema.users.externalIssuer, ISSUER), eq(schema.users.externalSubject, sub))).limit(1))[0];
+
+/** The engine's own provider rows for an owner. */
+async function engineRows(owner: string) {
+  const response = await enginePool.run(owner, initialEngineConfig, engine => engine.management("/api/providers"));
+  return await response.json() as Array<{ name: string; disabled?: boolean; baseUrl?: string; hasApiKey?: boolean }>;
+}
+
+/** A provider written straight into an owner's engine, as Pointer's own screens never could. */
+async function addToEngine(owner: string, name: string, baseUrl: string) {
+  const response = await enginePool.run(owner, initialEngineConfig, engine => engine.management("/api/providers", { method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name, provider: { adapter: "openai-chat", baseUrl, keyOptional: true, allowPrivateNetwork: true } }) }));
+  if (!response.ok) throw new Error(`The engine refused ${name}: ${await response.text()}`);
+  await response.text();
+}
+
+/** The models of an app provider an owner can use now (an active connection's models). */
+async function usableModels(owner: string, engineName: string) {
+  return (await db.select({ id: schema.providerModels.providerModelId }).from(schema.providerAccountModels)
+    .innerJoin(schema.providerAccounts, eq(schema.providerAccounts.id, schema.providerAccountModels.providerAccountId))
+    .innerJoin(schema.providerModels, eq(schema.providerModels.id, schema.providerAccountModels.providerModelId))
+    .where(and(eq(schema.providerAccounts.userId, owner), eq(schema.providerAccounts.engineProvider, engineName), eq(schema.providerAccounts.status, "active"))))
+    .map(row => row.id).sort();
+}
+
+/** The standalone app as `owner` (a YouEye ID person has no local sign-in). */
+function appAs(owner: string) {
+  const outer = new Hono<{ Variables: { user: ManagementPrincipal } }>();
+  outer.use("*", async (c, next) => {
+    c.set("user", { ownerUserId: owner, id: owner, email: null, name: "Fixture person", mode: "local", role: "user", permissions: ["*"], requestId: "" } as ManagementPrincipal);
+    await next();
+  });
+  outer.route("/", createStandaloneApp());
+  return (path: string, method = "GET", body?: object) => outer.request(path, {
+    method, headers: { "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+}
+
+async function defaultGroupEntries(owner: string) {
+  const [group] = await db.select().from(schema.modelGroups).where(and(eq(schema.modelGroups.userId, owner), eq(schema.modelGroups.isDefault, true)));
+  return db.select().from(schema.modelGroupEntries).where(eq(schema.modelGroupEntries.groupId, group!.id)).orderBy(asc(schema.modelGroupEntries.position));
+}
+
+async function person(owner: string, engineName: string) {
+  const [row] = await db.select({ person: schema.managedAppProviderPeople }).from(schema.managedAppProviderPeople)
+    .innerJoin(schema.managedAppProviders, eq(schema.managedAppProviders.id, schema.managedAppProviderPeople.providerId))
+    .where(and(eq(schema.managedAppProviderPeople.userId, owner), eq(schema.managedAppProviders.engineName, engineName)));
+  return row?.person;
+}
+
+/** Run the queue until nothing is due (a failure's back-off is cut short only where a test says so). */
+async function drain(runner: AppProviderRunner) {
+  for (let pass = 0; pass < 4; pass++) await runAppProviderQueue(runner);
+}
+
+beforeAll(async () => {
+  if (!enabled) return;
+  for (const method of ["log", "warn", "error"] as const) {
+    const original = console[method];
+    console[method] = (...args: unknown[]) => { logged.push(args.map(String).join(" ")); original(...args); };
+    restoreLogs.push(() => { console[method] = original; });
+  }
+  const service = `svc-app-providers-${Date.now()}`;
+  await db.insert(schema.users).values({ id: service, kind: "service", email: null, name: "YouEye", passwordHash: null, role: "admin" });
+  const integrationId = `int-app-providers-${Date.now()}`;
+  await db.insert(schema.platformIntegrations).values({ id: integrationId, kind: "youeye", externalServerId: `box-${Date.now()}`,
+    ownerUserId: service, expectedIssuer: ISSUER, expectedAudience: "pointer-management", expectedSubject: "youeye-control" });
+  principal = { ownerUserId: service, id: service, email: null, name: "YouEye", mode: "managed", role: "admin",
+    permissions: ["applications.provision", "management.read"], integrationId, actorUserId: service,
+    actor: { issuer: ISSUER, subject: "youeye-system-lifecycle", displayName: "YouEye system lifecycle" },
+    requestId: "req-app-providers" } as ManagementPrincipal;
+});
+
+afterAll(async () => {
+  if (!enabled) return;
+  for (const restore of restoreLogs) restore();
+  await drainUsageWrites();
+  await enginePool.stop();
+  for (const server of servers) server.stop(true);
+});
+
+const body = (url: string, people: string[], extra: Partial<PutAppProviderBody> = {}, provider: Record<string, unknown> = {}): PutAppProviderBody => ({
+  name: "Ollama", icon: "/market/icons/ollama.png", state: "running", people: people.map(sub => ({ sub })), provider: { base_url: url, ...provider }, ...extra,
+});
+
+check("an app's provider reaches everyone it admits, follows the app, and keeps its key to itself", async () => {
+  const stamp = Date.now();
+  const [ana, ben] = [`ana-${stamp}`, `ben-${stamp}`];
+  const ollama = fakeApp({ models: ["qwen3:0.6b"] });
+  const { runs, failing, runner } = countingRunner();
+
+  // Two people who never opened YouEye AI: their engines are started by the queue, one at a time.
+  const put = await putAppProvider(principal, "market:ollama", body(ollama.url, [ana, ben]));
+  expect(put.status).toBe(201);
+  expect(put.response.engineName).toBe("app-ollama");
+  const [anaUser, benUser] = [await userOf(ana), await userOf(ben)];
+  expect(anaUser?.kind).toBe("external");
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect(new Set(runs)).toEqual(new Set([anaUser!.id, benUser!.id]));
+  for (const user of [anaUser!, benUser!]) {
+    const row = (await engineRows(user.id)).find(candidate => candidate.name === "app-ollama");
+    expect(row?.disabled).toBeFalsy();
+    expect(await usableModels(user.id, "app-ollama")).toEqual(["qwen3:0.6b"]);
+  }
+  const catalog = await (await appAs(anaUser!.id)("/api/catalog?availability=available&pageSize=100")).json() as { items: Array<{ id: string }> };
+  expect(catalog.items.length).toBeGreaterThan(0);
+
+  // The same PUT again: nothing to do, no engine reached.
+  runs.length = 0;
+  expect((await putAppProvider(principal, "market:ollama", body(ollama.url, [ana, ben]))).status).toBe(200);
+  await drain(runner);
+  expect(runs).toEqual([]);
+
+  // A model the app gets later reaches both catalogs after one re-read; a re-read with no change reaches no engine.
+  ollama.state.models = ["qwen3:0.6b", "llama3.2:1b"];
+  expect((await resyncAppProviderModels()).changed).toBe(1);
+  await drain(runner);
+  for (const user of [anaUser!, benUser!]) expect(await usableModels(user.id, "app-ollama")).toEqual(["llama3.2:1b", "qwen3:0.6b"]);
+  runs.length = 0;
+  expect((await resyncAppProviderModels()).changed).toBe(0);
+  await drain(runner);
+  expect(runs).toEqual([]);
+  // The app down during a pass: nothing is removed.
+  ollama.state.down = true;
+  expect((await resyncAppProviderModels()).changed).toBe(0);
+  await drain(runner);
+  ollama.state.down = false;
+  expect(await usableModels(anaUser!.id, "app-ollama")).toEqual(["llama3.2:1b", "qwen3:0.6b"]);
+
+  // One person's engine fails: the other is done, the first waits and is tried again.
+  failing.add(anaUser!.id);
+  await putAppProvider(principal, "market:ollama", body(ollama.url, [ana, ben], { state: "stopped" }));
+  await runAppProviderQueue(runner);
+  expect((await engineRows(benUser!.id)).find(row => row.name === "app-ollama")?.disabled).toBe(true);
+  const waiting = await person(anaUser!.id, "app-ollama");
+  expect(waiting?.attempts).toBe(1);
+  expect(waiting!.nextAttemptAt.getTime()).toBeGreaterThan(Date.now() + 20_000);
+  runs.length = 0;
+  await runAppProviderQueue(runner);
+  expect(runs).toEqual([]);
+  failing.clear();
+  await db.update(schema.managedAppProviderPeople).set({ nextAttemptAt: new Date() }).where(eq(schema.managedAppProviderPeople.userId, anaUser!.id));
+  await drain(runner);
+  // Stopped: off in both engines and its models unavailable.
+  for (const user of [anaUser!, benUser!]) {
+    expect((await engineRows(user.id)).find(row => row.name === "app-ollama")?.disabled).toBe(true);
+    expect(await usableModels(user.id, "app-ollama")).toEqual([]);
+  }
+  // Running again: back.
+  await putAppProvider(principal, "market:ollama", body(ollama.url, [ana, ben]));
+  await drain(runner);
+  for (const user of [anaUser!, benUser!]) expect(await usableModels(user.id, "app-ollama")).toEqual(["llama3.2:1b", "qwen3:0.6b"]);
+
+  // A person's pause (through their own provider screen) survives a PUT; changing or removing it is refused.
+  const asBen = appAs(benUser!.id);
+  expect((await asBen("/api/connections/providers?name=app-ollama", "PATCH", { disabled: true })).status).toBe(200);
+  expect((await engineRows(benUser!.id)).find(row => row.name === "app-ollama")?.disabled).toBe(true);
+  for (const [path, method, payload] of [
+    ["/api/connections/providers?name=app-ollama", "DELETE", undefined],
+    ["/api/connections/providers?name=app-ollama", "PATCH", { baseUrl: "http://127.0.0.1:1/v1" }],
+    ["/api/connections/providers", "POST", { name: "app-ollama", provider: { adapter: "openai-chat", baseUrl: ollama.url, allowPrivateNetwork: true } }],
+    ["/api/connections/providers", "POST", { name: "app-other", provider: { adapter: "openai-chat", baseUrl: ollama.url, allowPrivateNetwork: true } }],
+    ["/api/connections/providers/keys", "POST", { name: "app-ollama", key: "sk-person" }],
+  ] as const) {
+    const response = await asBen(path, method, payload);
+    expect(response.status).toBe(409);
+    expect((await response.json() as { code: string }).code).toBe("managed_resource_protected");
+  }
+  const listed = await (await asBen("/api/connections/providers")).json() as Array<{ name: string; app?: { name: string; icon?: string; paused: boolean; state: string } }>;
+  expect(listed.find(row => row.name === "app-ollama")?.app).toEqual({ name: "Ollama", icon: "/market/icons/ollama.png", state: "running", paused: true });
+  await putAppProvider(principal, "market:ollama", body(ollama.url, [ana, ben], { name: "Ollama at home" }));
+  await putAppProvider(principal, "market:ollama", body(`${ollama.url}/`, [ana, ben]));
+  await drain(runner);
+  expect((await engineRows(benUser!.id)).find(row => row.name === "app-ollama")?.disabled).toBe(true);
+  expect((await engineRows(anaUser!.id)).find(row => row.name === "app-ollama")?.disabled).toBeFalsy();
+  expect((await asBen("/api/connections/providers?name=app-ollama", "PATCH", { disabled: false })).status).toBe(200);
+
+  // Taking one person off removes it from their engine only.
+  await putAppProvider(principal, "market:ollama", body(ollama.url, [ana]));
+  await drain(runner);
+  expect((await engineRows(benUser!.id)).some(row => row.name === "app-ollama")).toBe(false);
+  expect((await engineRows(anaUser!.id)).some(row => row.name === "app-ollama")).toBe(true);
+  expect(await usableModels(benUser!.id, "app-ollama")).toEqual([]);
+
+  // A keyed app: the engine gets the key; no response, log line or audit entry holds it.
+  const litellm = fakeApp({ models: ["mock-gpt"], key: KEY });
+  const keyed = await putAppProvider(principal, "market:litellm", { ...body(litellm.url, [ben], { name: "LiteLLM" }, { key: KEY }) });
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect((await engineRows(benUser!.id)).find(row => row.name === "app-litellm")?.hasApiKey).toBe(true);
+  expect(await usableModels(benUser!.id, "app-litellm")).toEqual(["mock-gpt"]);
+  expect(litellm.state.keys.filter(value => value === `Bearer ${KEY}`).length).toBeGreaterThan(1);
+  expect(keyed.response.provider.hasKey).toBe(true);
+  const audit = await db.select().from(schema.managementAudit).where(eq(schema.managementAudit.integrationId, principal.integrationId!));
+  expect(audit.length).toBeGreaterThan(0);
+  const stored = await db.select().from(schema.managedAppProviders).where(eq(schema.managedAppProviders.externalId, "market:litellm"));
+  for (const text of [JSON.stringify(keyed), JSON.stringify(audit), logged.join("\n"), JSON.stringify(stored[0]!.config),
+    JSON.stringify(await (await appAs(benUser!.id)("/api/connections/providers")).json())])
+    expect(text).not.toContain(KEY);
+
+  // DELETE removes it from every engine; an engine that still holds it (restored from an older copy) loses it when it
+  // starts, because its record stays as a tombstone.
+  await deleteAppProvider(principal, "market:ollama");
+  await drain(runner);
+  expect((await engineRows(anaUser!.id)).some(row => row.name === "app-ollama")).toBe(false);
+  await addToEngine(anaUser!.id, "app-ollama", ollama.url);
+  expect((await engineRows(anaUser!.id)).some(row => row.name === "app-ollama")).toBe(true);
+  // Two other owners take both engine slots, so Ana's engine stops; her next use starts it again.
+  for (const other of [`other-a-${stamp}`, `other-b-${stamp}`]) await enginePool.run(other, initialEngineConfig, async () => new Response(null));
+  expect((await engineRows(anaUser!.id)).some(row => row.name === "app-ollama")).toBe(false);
+  await deleteAppProvider(principal, "market:litellm");
+  await drain(runner);
+}, 300_000);
+
+check("a provider the engine refuses waits by itself, and a queue turn never turns a pause back on", async () => {
+  const stamp = Date.now();
+  const fay = `fay-${stamp}`;
+  const good = fakeApp({ models: ["good-model"] });
+  const bad = fakeApp({ models: ["bad-model"] });
+  // The engine refuses every write of app-refused (as it would an address or header it does not take).
+  let refuse = true;
+  let gate: Promise<void> | undefined;
+  const runner: AppProviderRunner = {
+    run: async (owner, action) => {
+      await gate;
+      return enginePool.run(owner, initialEngineConfig, engine => action(Object.assign(Object.create(engine), {
+        management: (path: string, init: RequestInit = {}) => refuse && init.method === "POST" && path === "/api/providers"
+          && String(init.body).includes('"app-refused"')
+          ? Promise.resolve(Response.json({ error: "fixture refusal" }, { status: 400 }))
+          : engine.management(path, init),
+      })));
+    },
+    sync: owner => syncEngineCatalog(owner, false),
+  };
+  // Fay's engine is running (an engine start puts every app provider right by itself, past this runner).
+  await putAppProvider(principal, "market:good", body(good.url, [fay], { name: "Good" }));
+  const fayUser = await userOf(fay);
+  await drain(runner);
+  expect((await engineRows(fayUser!.id)).some(row => row.name === "app-good")).toBe(true);
+  // Two changes in one turn: the refused one does not hold up the other.
+  await putAppProvider(principal, "market:refused", body(bad.url, [fay], { name: "Refused" }));
+  await putAppProvider(principal, "market:good", body(good.url, [fay], { name: "Good", state: "stopped" }));
+  await resyncAppProviderModels();
+  await runAppProviderQueue(runner);
+  expect((await engineRows(fayUser!.id)).find(row => row.name === "app-good")?.disabled).toBe(true);
+  // The other app's provider went ahead; only the refused one waits.
+  expect((await engineRows(fayUser!.id)).some(row => row.name === "app-good")).toBe(true);
+  expect((await engineRows(fayUser!.id)).some(row => row.name === "app-refused")).toBe(false);
+  expect((await person(fayUser!.id, "app-good"))?.attempts).toBe(0);
+  const waiting = await person(fayUser!.id, "app-refused");
+  expect(waiting?.attempts).toBe(1);
+  expect(waiting!.nextAttemptAt.getTime()).toBeGreaterThan(Date.now() + 20_000);
+  expect(logged.some(line => line.includes("refused app-refused"))).toBe(true);
+  refuse = false;
+  await db.update(schema.managedAppProviderPeople).set({ nextAttemptAt: new Date() }).where(eq(schema.managedAppProviderPeople.userId, fayUser!.id));
+  await drain(runner);
+  expect((await engineRows(fayUser!.id)).some(row => row.name === "app-refused")).toBe(true);
+
+  // A queue turn reads Fay's rows, then her pause arrives before it reaches her engine: the pause waits for the turn
+  // and wins, so the provider stays off.
+  await putAppProvider(principal, "market:good", body(good.url, [fay], { name: "Good, running again" }));
+  let open!: () => void;
+  gate = new Promise(resolve => { open = resolve; });
+  const turn = runAppProviderQueue(runner);
+  await Bun.sleep(200);
+  const pause = appAs(fayUser!.id)("/api/connections/providers?name=app-good", "PATCH", { disabled: true });
+  await Bun.sleep(200);
+  open();
+  gate = undefined;
+  await turn;
+  const paused = await pause;
+  expect(paused.status).toBe(200);
+  await paused.text(); // the engine stays in use until its answer is read
+  await drain(runner);
+  expect((await engineRows(fayUser!.id)).find(row => row.name === "app-good")?.disabled).toBe(true);
+  expect((await person(fayUser!.id, "app-good"))?.paused).toBe(true);
+  await deleteAppProvider(principal, "market:good");
+  await deleteAppProvider(principal, "market:refused");
+  await drain(runner);
+}, 300_000);
+
+check("a person who had no working provider gets one of the app's chat models picked, once", async () => {
+  const stamp = Date.now();
+  const [cleo, dan, eve] = [`cleo-${stamp}`, `dan-${stamp}`, `eve-${stamp}`];
+  const { runner } = countingRunner();
+  // An app with no models yet (Ollama before its first pull).
+  const ollama = fakeApp({ models: [] });
+  await putAppProvider(principal, "market:ollama-pick", body(ollama.url, [cleo, dan]));
+  const [cleoUser, danUser] = [await userOf(cleo), await userOf(dan)];
+  // Dan already has a working provider of his own.
+  const custom = fakeApp({ models: ["home-model"] });
+  await addToEngine(danUser!.id, "home-lab", custom.url);
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect((await person(cleoUser!.id, "app-ollama-pick"))?.pick).toBe("pending");
+  expect(await defaultGroupEntries(cleoUser!.id)).toEqual([]);
+  expect((await person(danUser!.id, "app-ollama-pick"))?.pick).toBe("none");
+
+  // Models arrive: an embedding model first, then a chat model; the chat model is picked, Dan's group is untouched.
+  ollama.state.models = ["nomic-embed-text", "qwen3:0.6b", "llama3.2:1b"];
+  await resyncAppProviderModels();
+  await drain(runner);
+  const picked = await person(cleoUser!.id, "app-ollama-pick");
+  expect(picked?.pick).toBe("done");
+  expect(picked?.picked).toBe("qwen3:0.6b");
+  const entries = await defaultGroupEntries(cleoUser!.id);
+  expect(entries).toHaveLength(1);
+  expect(await defaultGroupEntries(danUser!.id)).toEqual([]);
+
+  // Apps bound to her default group answer `default` and `utility` (an empty slot) with the picked model.
+  const asCleo = appAs(cleoUser!.id);
+  const [group] = await db.select().from(schema.modelGroups).where(and(eq(schema.modelGroups.userId, cleoUser!.id), eq(schema.modelGroups.isDefault, true)));
+  const instance = await (await asCleo("/api/instances", "POST", { name: "Notes", modelGroupId: group!.id })).json() as { id: string };
+  const key = await (await asCleo("/api/keys", "POST", { instanceId: instance.id })).json() as { key: string };
+  const standalone = createStandaloneApp();
+  for (const model of ["default", "utility"]) {
+    const response = await standalone.request("/v1/chat/completions", { method: "POST",
+      headers: { authorization: `Bearer ${key.key}`, "content-type": "application/json" },
+      body: JSON.stringify({ model, messages: [{ role: "user", content: "hello" }], stream: false }) });
+    expect(response.status).toBe(200);
+    expect(JSON.stringify(await response.json())).toContain("answered by qwen3:0.6b");
+  }
+
+  // The person removes the model; the next change of the app does not add it back.
+  await db.delete(schema.modelGroupEntries).where(eq(schema.modelGroupEntries.id, entries[0]!.id));
+  ollama.state.models = ["qwen3:0.6b", "llama3.2:1b", "gemma3:1b"];
+  await putAppProvider(principal, "market:ollama-pick", body(ollama.url, [cleo, dan], { state: "stopped" }));
+  await drain(runner);
+  await putAppProvider(principal, "market:ollama-pick", body(ollama.url, [cleo, dan]));
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect(await defaultGroupEntries(cleoUser!.id)).toEqual([]);
+
+  // A second app for a person with a pick: nothing changes. An app with embedding models only picks nothing.
+  const embedOnly = fakeApp({ models: ["nomic-embed-text", "mxbai-embed-large"] });
+  await putAppProvider(principal, "market:embedder", body(embedOnly.url, [cleo, eve], { name: "Embedder" }));
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect((await person(cleoUser!.id, "app-embedder"))?.pick).toBe("none");
+  const eveUser = await userOf(eve);
+  expect((await person(eveUser!.id, "app-embedder"))?.pick).toBe("pending");
+  expect(await defaultGroupEntries(eveUser!.id)).toEqual([]);
+
+  // Two apps given at once to a person with nothing: one pick, not none.
+  const [fay] = [`fay-${stamp}`];
+  const second = fakeApp({ models: ["phi4-mini"] });
+  await putAppProvider(principal, "market:ollama-pick", body(ollama.url, [cleo, dan, fay]));
+  await putAppProvider(principal, "market:second", body(second.url, [fay], { name: "Second" }));
+  await resyncAppProviderModels();
+  await drain(runner);
+  const fayUser = await userOf(fay);
+  const fayPicks = [await person(fayUser!.id, "app-ollama-pick"), await person(fayUser!.id, "app-second")].map(row => row?.pick).sort();
+  expect(fayPicks).toEqual(["done", "none"]);
+  expect(await defaultGroupEntries(fayUser!.id)).toHaveLength(1);
+
+  for (const id of ["market:ollama-pick", "market:embedder", "market:second"]) await deleteAppProvider(principal, id);
+  await drain(runner);
+  void processAppProviderOwner;
+}, 300_000);
+
+check("a provider file adds each of its entries as a custom provider with its models, and saves back with the key only when asked", async () => {
+  const owner = `file-owner-${Date.now()}`;
+  await db.insert(schema.users).values({ id: owner, email: `${owner}@example.test`, name: "File owner", passwordHash: "fixture-not-a-hash", role: "user" });
+  const keyed = fakeApp({ models: ["big-model", "small-model"], key: KEY });
+  const open = fakeApp({ models: ["llama3"] });
+  const parsed = parseProviderFile(`schema: youeye.ai-provider.v1
+providers:
+  - id: litellm
+    name: LiteLLM at home
+    base_url: ${keyed.url}
+    key: ${KEY}
+    headers:
+      X-Team: kitchen
+    models: [big-model, small-model]
+    default_model: big-model
+  - id: ollama
+    base_url: ${open.url}
+`);
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.problems));
+  const as = appAs(owner);
+  // The dialog's first step: the server reads the file and shows what it adds, or each problem with its field.
+  const preview = await (await as("/api/connections/provider-file/read", "POST", { text: `schema: youeye.ai-provider.v1
+providers:
+  - base_url: ${open.url}
+    defualt_model: x
+` })).json() as { ok: boolean; problems: Array<{ path: string }> };
+  expect(preview).toMatchObject({ ok: false, problems: [{ path: "providers[0].defualt_model" }] });
+  const read = await (await as("/api/connections/provider-file/read", "POST", { text: JSON.stringify({ schema: "youeye.ai-provider.v1",
+    providers: parsed.file.providers.map(({ id, base_url, key, headers, models, default_model }) => ({ id, base_url, key, headers, models, default_model })) }) })).json() as {
+    ok: boolean; providers: Array<{ hasKey: boolean; body: { name: string } }> };
+  expect(read.ok).toBe(true);
+  expect(read.providers.map(entry => [entry.body.name, entry.hasKey])).toEqual([["custom-litellm", true], ["custom-ollama", false]]);
+  // What the dialog and the CLI do: each entry through the Custom route, then one sync.
+  for (const entry of parsed.file.providers) {
+    const response = await as("/api/connections/providers", "POST", toEngineProvider(entry));
+    expect(response.status).toBe(200);
+    await response.text();
+  }
+  expect((await as("/api/connections/sync", "POST", { reference: false })).status).toBe(200);
+  expect((await engineRows(owner)).map(row => row.name)).toEqual(expect.arrayContaining(["custom-litellm", "custom-ollama"]));
+  expect(await usableModels(owner, "custom-litellm")).toEqual(["big-model", "small-model"]);
+  expect(await usableModels(owner, "custom-ollama")).toEqual(["llama3"]);
+
+  // Save as a file: no key unless asked; with it, the key and headers the engine keeps.
+  const without = await as("/api/connections/provider-file", "POST", { name: "custom-litellm" });
+  expect(without.status).toBe(200);
+  const saved = await without.json() as { file: string; filename: string };
+  expect(saved.filename).toBe("litellm.yaml");
+  expect(saved.file).not.toContain(KEY);
+  expect(saved.file).not.toContain("key:");
+  expect(saved.file).not.toContain("kitchen");
+  const back = parseProviderFile(saved.file);
+  if (!back.ok) throw new Error(JSON.stringify(back.problems));
+  expect(toEngineProvider(back.file.providers[0]!).provider).toMatchObject({
+    adapter: "openai-chat", baseUrl: keyed.url, models: ["big-model", "small-model"], defaultModel: "big-model", allowPrivateNetwork: true });
+  const withKey = await (await as("/api/connections/provider-file", "POST", { name: "custom-litellm", withKey: true })).json() as { file: string };
+  const keyedBack = parseProviderFile(withKey.file);
+  if (!keyedBack.ok) throw new Error(JSON.stringify(keyedBack.problems));
+  expect(keyedBack.file.providers[0]).toMatchObject({ key: KEY, headers: { "X-Team": "kitchen" } });
+  // An endpoint with header values and no key: the list says so (the screen offers the tick for them), and its header
+  // values are in the file only when asked for.
+  const gateway = parseProviderFile(`schema: youeye.ai-provider.v1
+providers:
+  - id: gateway
+    base_url: ${open.url}
+    headers:
+      X-Team: garden
+`);
+  if (!gateway.ok) throw new Error(JSON.stringify(gateway.problems));
+  const headerOnly = await as("/api/connections/providers", "POST", toEngineProvider(gateway.file.providers[0]!));
+  expect(headerOnly.status).toBe(200);
+  await headerOnly.text();
+  const listed = await (await as("/api/connections/providers", "GET")).json() as Array<{ name: string; hasApiKey?: boolean; hasHeaders?: boolean }>;
+  expect(listed.find(row => row.name === "custom-gateway")).toMatchObject({ hasApiKey: false, hasHeaders: true });
+  const headerless = await (await as("/api/connections/provider-file", "POST", { name: "custom-gateway" })).json() as { file: string };
+  expect(headerless.file).not.toContain("garden");
+  const withHeaders = parseProviderFile((await (await as("/api/connections/provider-file", "POST", { name: "custom-gateway", withKey: true })).json() as { file: string }).file);
+  if (!withHeaders.ok) throw new Error(JSON.stringify(withHeaders.problems));
+  expect(withHeaders.file.providers[0]!.headers).toEqual({ "X-Team": "garden" });
+  expect(withHeaders.file.providers[0]!.key).toBeUndefined();
+  expect((await as("/api/connections/providers?name=custom-gateway", "DELETE")).status).toBe(200);
+
+  // Replace from a file without a key: the saved key stays, and its headers (a file saved without its key has none);
+  // the address and models come from the file.
+  const keyless = toEngineProvider({ ...back.file.providers[0]!, models: ["big-model"], default_model: "big-model" });
+  const replaced = await as("/api/connections/providers", "POST", replacingProviderBody(keyless));
+  expect(replaced.status).toBe(200);
+  await replaced.text();
+  const afterReplace = parseProviderFile((await (await as("/api/connections/provider-file", "POST", { name: "custom-litellm", withKey: true })).json() as { file: string }).file);
+  if (!afterReplace.ok) throw new Error(JSON.stringify(afterReplace.problems));
+  expect(afterReplace.file.providers[0]).toMatchObject({ key: KEY, models: ["big-model"] });
+  expect(afterReplace.file.providers[0]!.headers).toEqual({ "X-Team": "kitchen" });
+  expect((await as("/api/connections/sync", "POST", { reference: false })).status).toBe(200);
+  expect(await usableModels(owner, "custom-litellm")).toEqual(["big-model"]);
+  // keepKey on a name nobody saved adds it as it is, without a key.
+  const fresh = await as("/api/connections/providers", "POST", { ...toEngineProvider({ ...back.file.providers[0]!, id: "fresh", name: "fresh" }), name: "custom-fresh", keepKey: true });
+  expect(fresh.status).toBe(200);
+  await fresh.text();
+  expect((await engineRows(owner)).find(row => row.name === "custom-fresh")).toMatchObject({ hasApiKey: false });
+  // The flag never reaches the engine as a field of its own, and a body with a key keeps that key.
+  expect(replacingProviderBody(toEngineProvider(parsed.file.providers[0]!))).not.toHaveProperty("keepKey");
+
+  // Only an endpoint the person added is a file; an app's provider and an unknown name are not.
+  expect((await as("/api/connections/provider-file", "POST", { name: "app-ollama" })).status).toBe(409);
+  expect((await as("/api/connections/provider-file", "POST", { name: "nothing-here" })).status).toBe(404);
+  expect((await as("/api/connections/provider-file", "POST", { name: "custom-litellm", withKey: "yes" })).status).toBe(400);
+  // The legacy adders are gone.
+  expect((await as("/api/providers/from-manifest", "POST", { manifestId: "openai", apiKey: "x" })).status).toBe(404);
+  expect((await as("/api/providers/import", "POST", { yaml: "id: x" })).status).toBe(404);
+  expect(logged.join("\n")).not.toContain(KEY);
+});

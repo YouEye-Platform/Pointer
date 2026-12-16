@@ -37,6 +37,9 @@ import {
   validateIdempotencyKey,
 } from "../services/managed-installations";
 import { auditManagementAction } from "../services/management-audit";
+import {
+  appProviderView, deleteAppProvider, listAppProviders, putAppProvider, putAppProviderSchema,
+} from "../services/app-providers";
 import { buildInfo } from "../services/build-info";
 import { platformError } from "../services/platform-errors";
 
@@ -136,6 +139,8 @@ app.get("/capabilities", async (c) => {
       actorStateLifecycle: true,
       credentialDelivery: "1",
       keyRotation: "prepare-commit-abort",
+      // Market apps that serve AI models: /app-providers.
+      appProviders: "1",
     },
     surfaces: {
       listeners: "split-v1",
@@ -502,6 +507,44 @@ for (const [path, operation] of [
     }
   );
 }
+
+// ── App providers: a Market app that serves AI models, in the YouEye AI of everyone it admits ──
+app.get("/app-providers", requirePermission("management.read"), async (c) => {
+  try {
+    return c.json(await listAppProviders(c.get("user")));
+  } catch (error) {
+    return handleError(c, error);
+  }
+});
+
+app.get("/app-providers/:id", requirePermission("management.read"), async (c) => {
+  try {
+    return c.json(await appProviderView(c.get("user"), c.req.param("id")));
+  } catch (error) {
+    return handleError(c, error);
+  }
+});
+
+app.put("/app-providers/:id", requirePermission("applications.provision"), async (c) => {
+  try {
+    const parsed = putAppProviderSchema.safeParse(await jsonBody(c));
+    if (!parsed.success) {
+      return platformError(c, 400, "invalid_request", "The app provider request is invalid");
+    }
+    const result = await putAppProvider(c.get("user"), c.req.param("id"), parsed.data);
+    return c.json(result.response, result.status as 200 | 201);
+  } catch (error) {
+    return handleError(c, error);
+  }
+});
+
+app.delete("/app-providers/:id", requirePermission("applications.provision"), async (c) => {
+  try {
+    return c.json(await deleteAppProvider(c.get("user"), c.req.param("id")));
+  } catch (error) {
+    return handleError(c, error);
+  }
+});
 
 app.delete(
   "/installations/:externalInstallationId",

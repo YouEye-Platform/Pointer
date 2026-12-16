@@ -353,11 +353,12 @@ async function enrichEntries(entries: GroupEntry[], userId: string) {
     const providerModel = exact ?? (fallbackCandidates.length === 1 ? fallbackCandidates[0] : null);
     return { entry, providerModel, kind: storedModelKind(providerModel?.rawMetadata) };
   });
-  // The role aliases (default, utility, …) go to chat models only, as resolution does.
-  const roleByEntry = new Map(
-    resolved.filter(({ entry, kind }) => entry.enabled && kind === "chat").slice(0, POSITIONAL_MODEL_ALIASES.length)
-      .map(({ entry }, index) => [entry.id, [...POSITIONAL_MODEL_ALIASES[index]]] as const),
-  );
+  // The role aliases (default, utility, …) go to chat models only, as resolution does; a slot the group has no chat
+  // model for (secondary, utility in a one-model group) is answered by the default model, which shows its names too.
+  const roleModels = resolved.filter(({ entry, kind }) => entry.enabled && kind === "chat").slice(0, POSITIONAL_MODEL_ALIASES.length);
+  const roleByEntry = new Map<string, string[]>(roleModels.map(({ entry }, index) => [entry.id, [...POSITIONAL_MODEL_ALIASES[index]!]]));
+  if (roleModels.length) for (const aliases of POSITIONAL_MODEL_ALIASES.slice(roleModels.length))
+    roleByEntry.get(roleModels[0]!.entry.id)!.push(...aliases);
 
   return resolved.map(({ entry, providerModel, kind }) => {
     const catalogEntityId = entry.catalogEntityId ?? providerModel?.catalogEntityId ?? null;
@@ -613,19 +614,20 @@ const addEntrySchema = z.object({
   alias: z.string().max(200).optional(),
 });
 
-app.post("/:id/entries", async (c) => {
-  const user = c.get("user");
-  const body = addEntrySchema.safeParse(await c.req.json());
-  if (!body.success) return c.json(validationErrorBody(body.error), 400);
-  const alias = normalizedAliasOrError(body.data.alias);
-  if ("error" in alias) return c.json(alias, 400);
-
-  const result = await db.transaction(async (tx) => {
-    const group = await lockOwnedGroup(tx, c.req.param("id"), user.id);
+/**
+ * Add a model to a person's group, as the Groups screen does: the route must be one of their usable connections, and
+ * its public name must be free in the group. `first` puts it at the front (YouEye AI's pick for a person who had no
+ * working provider); otherwise it goes last.
+ */
+export async function addGroupEntry(userId: string, groupId: string, input: z.infer<typeof addEntrySchema>, options: { first?: boolean } = {}) {
+  const alias = normalizedAliasOrError(input.alias);
+  if ("error" in alias) return alias;
+  return db.transaction(async (tx) => {
+    const group = await lockOwnedGroup(tx, groupId, userId);
     if (!group) return { error: "group_not_found" as const };
-    const selected = await resolveSelectableRoute(tx, user.id, body.data.catalogEntityId, body.data.providerModelKey, body.data.providerAccountId);
+    const selected = await resolveSelectableRoute(tx, userId, input.catalogEntityId, input.providerModelKey, input.providerAccountId);
     if (!selected.route) return { error: selected.error! };
-    const publicName = await validatePublicModelName(tx, group.id, body.data.catalogEntityId, alias.value);
+    const publicName = await validatePublicModelName(tx, group.id, input.catalogEntityId, alias.value);
     if ("error" in publicName) return publicName;
     const ids = await orderedEntryIds(tx, group.id);
     const [entry] = await tx.insert(schema.modelGroupEntries).values({
@@ -633,19 +635,28 @@ app.post("/:id/entries", async (c) => {
       groupId: group.id,
       modelId: selected.route.modelId,
       providerId: selected.route.providerId,
-      catalogEntityId: body.data.catalogEntityId,
+      catalogEntityId: input.catalogEntityId,
       providerModelKey: selected.route.providerModelKey,
       providerAccountId: selected.providerAccountId,
       alias: alias.value,
       enabled: true,
       position: ids.length,
     }).returning();
-    return { entry };
+    if (options.first && ids.length) await writeContiguousOrder(tx, group.id, [entry!.id, ...ids]);
+    return { entry: options.first && ids.length ? { ...entry!, position: 0 } : entry! };
   }).catch((error) => {
     const constraint = groupEntryConstraint(error);
     if (constraint) return { error: constraint };
     throw error;
   });
+}
+
+app.post("/:id/entries", async (c) => {
+  const user = c.get("user");
+  const body = addEntrySchema.safeParse(await c.req.json());
+  if (!body.success) return c.json(validationErrorBody(body.error), 400);
+  const result = await addGroupEntry(user.id, c.req.param("id"), body.data);
+  if ("code" in result && result.code === "reserved_model_alias" && !("entry" in result)) return c.json(result, 400);
   if (!("entry" in result)) {
     const code = String("code" in result ? (result.code ?? "model_group_conflict") : (result.error ?? "model_group_conflict"));
     const message = "code" in result ? (result.error ?? code.replaceAll("_", " ")) : code.replaceAll("_", " ");

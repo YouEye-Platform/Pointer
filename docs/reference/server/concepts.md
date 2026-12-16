@@ -34,14 +34,10 @@ fallback is used only when the provider omitted an explicit boolean; provider-de
 evidence for every fallback in the provider-specific documentation and remove the fallback if the
 provider starts returning authoritative capability metadata.
 
-Manifests are a **catalog**, not auto-activated. A provider only becomes active (usable for routing)
-once you add it — which stores an (encrypted) API key and triggers a model sync:
-
-```
-POST /api/providers/from-manifest  { manifestId, apiKey?, label? }
-```
-
-You can also import a custom manifest via `POST /api/providers/import { yaml }`.
+Manifests are a **catalog**, not auto-activated. A person adds a provider in Settings → AI → Providers, which
+connects it in their own engine (`/api/connections/providers`). An endpoint of their own (Custom) can also come from
+a provider file (`youeye.ai-provider.v1`): "Add from a file" there, or `pointer provider add --file`; see
+[the provider file](../provider-file.md).
 
 Every shipped manifest connects with an API key. Pointer offers no subscription sign-ins; see
 [the engine guide](../../opencodex-engine.md#which-providers-pointer-offers).

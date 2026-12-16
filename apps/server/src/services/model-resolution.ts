@@ -304,7 +304,9 @@ export function buildModelIndex(
     // An unadvertised slot stays empty as before; only media entries give up their slot.
     .filter(entry => entry === undefined || entry.kind === "chat");
   for (const [slot, aliases] of POSITIONAL_MODEL_ALIASES.entries()) {
-    const entry = roleEntries[slot];
+    // A group with fewer chat models than slots: an empty slot (secondary, utility) answers with the default model, so
+    // an app asking for `utility` in a one-model group is served instead of refused.
+    const entry = slot < roleEntries.length ? roleEntries[slot] : roleEntries[0];
     if (!entry) continue;
     for (const alias of aliases) routesByName.set(alias, entry);
   }

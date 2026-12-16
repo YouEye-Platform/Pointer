@@ -70,9 +70,10 @@ group on first use. YouEye signs a fresh two-minute RS256 assertion for each
 server-side adapter request; no Pointer management token is returned to the
 browser.
 
-Global provider definition import and deletion remain standalone-local admin
-operations. A managed actor, including a YouEye administrator, can create and
-manage only their own accounts from the host-provided manifest catalog.
+A managed actor, including a YouEye administrator, connects and manages only
+their own providers, in their own engine: from Pointer's list, an endpoint of
+their own (Custom, or a provider file), or the AI apps YouEye gives them (see
+"App providers" below). Provider definitions are not shared between people.
 
 ## Market application ownership
 
@@ -124,6 +125,41 @@ Model availability is also account-specific. Each successful complete sync
 replaces that account's provider-model mapping, while the shared catalog keeps
 the union needed for friendly presentation. A credential alone never makes a
 route available if that exact account did not report the model.
+
+## App providers
+
+A Market app that serves AI models (an OpenAI-compatible API; `provides: - type:
+ai-models` in its manifest) is a provider in the YouEye AI of everyone the app
+lets in. The Control Panel owns who that is; Pointer owns the engines.
+
+- **The record.** For each such app the Control Panel PUTs
+  `/api/platform/v1/app-providers/market:<app id>` with its lifecycle assertion:
+  `{name, icon, provider: {api: openai-chat, base_url, key?}, state:
+  running|stopped, people: [{sub, name}]}`. `base_url` is the app's address on
+  its own network; `key` is the app's API key secret, or none. `people` is every
+  active YouEye ID person the app's access admits, each `sub` the same subject as
+  that person's own management assertion (`act.sub`), so they map to the same
+  external user (made on first use). The PUT is the whole desired state: people
+  left out lose the provider, and an identical PUT changes nothing. `DELETE`
+  removes it from everyone when the app is removed. Pointer's table is the
+  record; YouEye keeps nothing about it in the install.
+- **When YouEye sends it:** after an install, update, uninstall or restore, an
+  app's start or stop (a recreated app has a new address), a change of the app's
+  access, a person added, removed, disabled, restored or moved between groups, at
+  Control Panel start and hourly. A pass that can't read everything changes
+  nothing and is tried again; a Pointer whose `/capabilities` has no
+  `protocols.appProviders` is skipped.
+- **In the person's YouEye AI** it is listed as "From the <app> app" with the
+  app's icon. They can pause and resume it; they can't edit or remove it (it goes
+  with the app), and Save as a file is not offered for it. While the app is
+  stopped it says so and its models are unavailable. Its model list is read from
+  the app every 5 minutes, so models the app gets later appear on their own.
+- **A person with no working provider** gets the app's first chat model put first
+  in their "My models" group, once, so the apps bound to that group work at once;
+  an empty `secondary` or `utility` slot answers with the `default` model. Details
+  in [opencodex-engine.md](opencodex-engine.md#app-providers).
+
+The routes are in the [platform contract](reference/server/managed-platform.md#app-providers).
 
 ## YouEye lifecycle and recovery
 

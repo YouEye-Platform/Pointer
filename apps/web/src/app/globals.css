@@ -420,6 +420,11 @@ th button.sort { min-height: 0; padding: 0; border: 0; background: none; color: 
 .notice.danger, .notice.error { background: var(--danger-bg); color: var(--text); }
 .notice.danger > .icon, .notice.error > .icon { color: var(--danger); }
 .notice > div { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.provider-file-problems { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.provider-file-problems .mono, .provider-file-entries .row-sub .mono { font-size: 13px; }
+.provider-file-choice { display: grid; gap: 6px; margin-top: 8px; }
+.provider-file .danger-text { color: var(--danger); }
+.provider-file textarea { font-family: "IBM Plex Mono", ui-monospace, monospace; }
 .connection-risk p { margin: 0; }
 
 /* ── Chart: real axes, the current day marked ── */
@@ -533,6 +538,7 @@ th button.sort { min-height: 0; padding: 0; border: 0; background: none; color: 
 .icon-avatar { display: inline-grid; flex: 0 0 auto; place-items: center; overflow: visible; border: 0; border-radius: 0; background: transparent; color: var(--muted); }
 .icon-avatar[data-icon-kind="brand"] { background: transparent; color: currentColor; }
 .icon-avatar img, .icon-avatar svg { width: 100%; height: 100%; object-fit: contain; }
+.icon-avatar[data-icon-kind="app"] img { border-radius: 22%; }
 :root[data-theme="dark"] .icon-avatar[data-icon-tone="monochrome"] img { filter: invert(1); }
 .provider-monogram { display: grid; place-items: center; width: 100%; height: 100%; border: 1px solid var(--border); border-radius: 6px; color: var(--muted); font-size: 11px; font-weight: 600; }
 .identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -605,6 +611,9 @@ table.recent td.lead .mono { font-size: 13px; }
 .choice-grid > .choice > span:not(.icon-avatar) { display: grid; min-width: 0; }
 .choice-grid > .choice strong { font-weight: 500; overflow-wrap: anywhere; }
 .choice-grid > .choice small { color: var(--success); font-size: 12.5px; }
+.choice-grid > button.choice { justify-content: flex-start; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; font-weight: 400; text-align: left; white-space: normal; }
+.choice-grid > button.choice > .icon { flex: none; margin-inline: 2px; color: var(--muted); }
+.choice-grid > button.choice small { color: var(--muted); }
 .provider-way-more { justify-self: start; margin-left: -10px; }
 .modal .provider-ways { gap: 22px; }
 .modal .choice-grid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); column-gap: 16px; }

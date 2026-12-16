@@ -264,9 +264,24 @@ async function markAssertionUsed(integrationId: string, claims: PlatformClaims) 
   });
 }
 
+/**
+ * The Pointer user of a YouEye ID person named by the platform (an app provider's people), made as their own first
+ * management assertion would make it (with their "My models" group), so a person who never opened YouEye AI gets
+ * what the platform gives them. An existing user is left as it is: their next assertion updates their name and role.
+ */
+export async function ensureExternalPerson(issuer: string, subject: string, displayName?: string): Promise<string> {
+  const [existing] = await db.select({ id: schema.users.id }).from(schema.users).where(and(
+    eq(schema.users.externalIssuer, issuer), eq(schema.users.externalSubject, subject),
+  )).limit(1);
+  if (existing) return existing.id;
+  const user = await ensureExternalActor({ actor: { issuer, subject, displayName }, pointerAdmin: false },
+    { requireActive: false, keepExisting: true });
+  return user.id;
+}
+
 async function ensureExternalActor(
-  claims: PlatformClaims,
-  options: { requireActive: boolean }
+  claims: Pick<PlatformClaims, "actor" | "pointerAdmin">,
+  options: { requireActive: boolean; keepExisting?: boolean }
 ) {
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`pointer-external:${claims.actor.issuer}:${claims.actor.subject}`}))`);
@@ -296,7 +311,7 @@ async function ensureExternalActor(
         isDefault: true,
         position: 0,
       });
-    } else if (user.name !== name || user.role !== role) {
+    } else if (!options.keepExisting && (user.name !== name || user.role !== role)) {
       [user] = await tx.update(schema.users).set({ name, role, updatedAt: new Date() })
         .where(eq(schema.users.id, user.id)).returning();
     }

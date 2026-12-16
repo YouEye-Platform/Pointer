@@ -217,7 +217,8 @@ describe.skipIf(!enabled)("model groups and provider availability PostgreSQL int
       modelName: "Human Model",
       rawModelId: "fixture/human-model",
       providerAccountNickname: "Primary test account",
-      hiddenAliases: ["big", "opus", "default"],
+      // The only model also answers the slots the group has no model for.
+      hiddenAliases: ["big", "opus", "default", "medium", "sonnet", "secondary", "small", "haiku", "utility"],
     });
 
     const duplicate = await groupRequest(tokenA, `/${groupAId}/entries`, {
@@ -255,7 +256,7 @@ describe.skipIf(!enabled)("model groups and provider availability PostgreSQL int
       entries: Array<{ alias: string | null; hiddenAliases: string[] }>;
     };
     expect(updatedBody.entries).toHaveLength(2);
-    expect(updatedBody.entries[0]).toMatchObject({ alias: null, hiddenAliases: ["big", "opus", "default"] });
+    expect(updatedBody.entries[0]).toMatchObject({ alias: null, hiddenAliases: ["big", "opus", "default", "small", "haiku", "utility"] });
     expect(updatedBody.entries[1]).toMatchObject({ alias: "Human Model Backup", hiddenAliases: ["medium", "sonnet", "secondary"] });
 
     expect((await groupRequest(tokenB, `/${groupAId}`)).status).toBe(404);

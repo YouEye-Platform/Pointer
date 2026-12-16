@@ -293,6 +293,10 @@ importers:
         version: 5.9.3
 
   packages/cli:
+    dependencies:
+      '@pointer/contracts':
+        specifier: workspace:*
+        version: link:../contracts
     devDependencies:
       '@types/bun':
         specifier: ^1.2.0
@@ -302,6 +306,13 @@ importers:
         version: 5.9.3
 
   packages/contracts:
+    dependencies:
+      yaml:
+        specifier: ^2.7.0
+        version: 2.9.0
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
     devDependencies:
       openapi-typescript:
         specifier: ^7.9.1

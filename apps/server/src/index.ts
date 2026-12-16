@@ -17,10 +17,13 @@ import { operationalSettings, pruneExpiredUsage } from "./services/system-settin
 import { startUsageReceiptReplay, drainUsageWrites } from "./services/usage-telemetry";
 import { createBunFetchHandler } from "./http-runtime";
 import { sourceRefreshDelayMs } from "./services/source-refresh-schedule";
+import { startAppProviderJobs } from "./services/app-providers";
 
 async function startup() {
   await registry.initialize();
   await ensureManagedIntegration();
+  // App providers are the platform's records: their queue and their apps' model lists run whenever it can send them.
+  if (config.mode === "managed") startAppProviderJobs();
 
   const refreshSources = async (maxAgeMs: number): Promise<boolean> => {
     try {

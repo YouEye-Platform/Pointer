@@ -9,22 +9,11 @@ import { syncProviderModels } from "../services/model-sync";
 import { refreshProviderAccount, refreshProviderBalance } from "../services/provider-operations";
 import { resolveProviderIconKey } from "../services/brand-icons";
 import { deleteProviderAndReconcileCatalog } from "../services/catalog-reconciliation";
-import { parseDocument } from "yaml";
 import { fetchProviderModels } from "../providers/model-discovery";
-import { validatePublicHttpsEndpoint } from "../services/custom-endpoint";
-import { z } from "zod";
-import { validationErrorBody } from "../services/validation-errors";
 
 const app = new Hono<{ Variables: { user: AuthUser } }>();
 
 app.use("*", authMiddleware);
-
-const fromManifestSchema = z.object({
-  manifestId: z.string().trim().min(1).max(200),
-  apiKey: z.string().min(1).max(20_000).optional(),
-  label: z.string().trim().min(1).max(100).optional(),
-  baseUrl: z.string().trim().max(2_000).optional(),
-}).strict();
 
 type OwnedAccountResolution =
   | { account: typeof schema.providerAccounts.$inferSelect }
@@ -65,158 +54,6 @@ app.get("/manifests", async (c) => {
       staticModelCount: m.models?.static?.length || 0,
     }))
   );
-});
-
-// POST /api/providers/from-manifest — add an account from a provider manifest
-app.post("/from-manifest", async (c) => {
-  const user = c.get("user");
-  const body = fromManifestSchema.safeParse(await c.req.json());
-  if (!body.success) return c.json(validationErrorBody(body.error), 400);
-  const { manifestId, apiKey, label, baseUrl: requestedBaseUrl } = body.data;
-
-  const manifests = registry.getAvailableManifests();
-  const manifest = manifests.find((m) => m.id === manifestId);
-  if (!manifest) return c.json({ error: `Manifest '${manifestId}' not found` }, 404);
-
-  // OAuth providers don't need a key upfront
-  const isOAuth = manifest.auth?.type === "oauth-pkce";
-  if (!isOAuth && !apiKey) {
-    return c.json({ error: "apiKey is required" }, 400);
-  }
-
-  const manifestPath = `providers.d/${manifestId}.yaml`;
-  const id = manifestId;
-  const existing = await db
-    .select({ id: schema.providers.id })
-    .from(schema.providers)
-    .where(eq(schema.providers.id, id))
-    .limit(1);
-
-  const accountId = `acc_${nanoid(16)}`;
-  const nickname = typeof label === "string" && label.trim() ? label.trim() : null;
-  let accountBaseUrl: string | null = null;
-  const endpointMode = manifest.endpoint?.mode ?? "fixed";
-  if (endpointMode === "required" && !requestedBaseUrl) {
-    return c.json({ error: "Endpoint is required for this custom provider", code: "endpoint_required" }, 400);
-  }
-  if (endpointMode === "fixed" && requestedBaseUrl) {
-    return c.json({ error: "This provider uses its official endpoint", code: "endpoint_not_allowed" }, 400);
-  }
-  if (endpointMode === "required" && requestedBaseUrl) {
-    try {
-      accountBaseUrl = await validatePublicHttpsEndpoint(requestedBaseUrl);
-    } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : "Invalid endpoint", code: "endpoint_not_public" }, 400);
-    }
-  }
-  try {
-    await db.transaction(async (tx) => {
-      if (existing.length === 0) {
-        await tx.insert(schema.providers).values({
-          id,
-          name: manifest.name,
-          type: manifest.type,
-          baseUrl: manifest.baseUrl,
-          authType: manifest.auth?.type || "bearer",
-          authHeader: manifest.auth?.header,
-          modelsEndpoint: manifest.endpoints?.models,
-          isBuiltin: true,
-          manifestPath,
-          extraHeaders: manifest.headers as any,
-          handlerId: manifest.handler,
-          handlerConfig: manifest.handlerConfig as any,
-          balanceEndpoint: manifest.balance?.url,
-          balanceParser: manifest.balance?.parser as any,
-          balancePollInterval: manifest.balance?.pollInterval,
-        }).onConflictDoNothing();
-      }
-      await tx.insert(schema.providerAccounts).values({
-        id: accountId,
-        userId: user.id,
-        providerId: id,
-        nickname,
-        baseUrl: accountBaseUrl,
-      });
-      if (apiKey) {
-        await tx.insert(schema.providerKeys).values({
-          id: nanoid(),
-          userId: user.id,
-          providerId: id,
-          providerAccountId: accountId,
-          apiKeyEncrypted: encrypt(apiKey),
-          label: nickname,
-        });
-      }
-    });
-  } catch (error) {
-    const value = `${(error as any)?.code ?? ""} ${String(error)}`;
-    if (value.includes("23505")) return c.json({ error: "Account nickname already exists", code: "nickname_conflict" }, 409);
-    throw error;
-  }
-
-  // Reinitialize registry to pick up new provider
-  await registry.initialize();
-
-  // Trigger model sync for the new provider in background
-  if (apiKey) {
-    syncProviderModels(id, user.id, accountId).catch((err) =>
-      console.error(`[sync] Initial model sync for ${id} failed:`, err)
-    );
-  }
-
-  return c.json({ id, accountId, nickname, baseUrl: accountBaseUrl }, 201);
-});
-
-// POST /api/providers/import — import a custom provider from YAML
-app.post("/import", async (c) => {
-  const user = c.get("user");
-  if (user.role !== "admin" || (user.mode === "managed" && !user.permissions.includes("settings.manage"))) {
-    return c.json({ error: "Standalone administrator access required" }, 403);
-  }
-  const { yaml: yamlStr } = await c.req.json();
-  if (!yamlStr) return c.json({ error: "yaml field is required" }, 400);
-
-  let parsed: any;
-  try {
-    const doc = parseDocument(yamlStr);
-    parsed = doc.toJSON();
-  } catch (err: any) {
-    return c.json({ error: `Invalid YAML: ${err.message}` }, 400);
-  }
-
-  if (!parsed.id || !parsed.name || !parsed.baseUrl) {
-    return c.json({ error: "Manifest must have id, name, and baseUrl fields" }, 400);
-  }
-
-  // Generate unique ID if conflict
-  let id = parsed.id;
-  const existing = await db
-    .select({ id: schema.providers.id })
-    .from(schema.providers)
-    .where(eq(schema.providers.id, id))
-    .limit(1);
-
-  if (existing.length > 0) {
-    id = `${parsed.id}-${nanoid(6)}`;
-  }
-
-  await db.insert(schema.providers).values({
-    id,
-    name: parsed.name,
-    type: parsed.type || "openai-compatible",
-    baseUrl: parsed.baseUrl,
-    authType: parsed.auth?.type || "bearer",
-    authHeader: parsed.auth?.header,
-    modelsEndpoint: parsed.endpoints?.models,
-    isBuiltin: false,
-    extraHeaders: parsed.headers as any,
-    balanceEndpoint: parsed.balance?.url,
-    balanceParser: parsed.balance?.parser as any,
-    balancePollInterval: parsed.balance?.pollInterval,
-  });
-
-  await registry.initialize();
-  return c.json({ id }, 201);
 });
 
 // ── Provider CRUD ────────────────────────────────────────────

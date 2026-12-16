@@ -12,7 +12,7 @@
     "test": "pnpm test:unit",
     "test:engine": "pnpm --filter @pointer/engine test",
     "typecheck:engine": "pnpm --filter @pointer/engine typecheck",
-    "test:unit": "pnpm test:engine && pnpm --filter @pointer/server test && pnpm --filter @pointer/cli test && bun test scripts/*.test.mjs && bun test apps/web/src/lib",
+    "test:unit": "pnpm test:engine && pnpm --filter @pointer/contracts test && pnpm --filter @pointer/server test && pnpm --filter @pointer/cli test && bun test scripts/*.test.mjs && bun test apps/web/src/lib",
     "test:postgres": "bash scripts/run-postgres-tests.sh",
     "test:e2e": "pnpm --filter @pointer/web test:e2e",
     "contracts:generate": "pnpm --filter @pointer/contracts generate",
