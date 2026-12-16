@@ -121,3 +121,124 @@ describe("version display", () => {
     ]) expect(displayRelease(version)).toBe(shown);
   });
 });
+
+describe("provider files", () => {
+  /** A stand-in server: the routes the provider commands use, recording what they were sent. */
+  function fakeServer(existing: string[], refuse: string[] = []) {
+    const calls: Array<{ method: string; path: string; body?: any }> = [];
+    const server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const url = new URL(request.url);
+        const body = request.method === "GET" ? undefined : await request.json();
+        calls.push({ method: request.method, path: url.pathname, body });
+        if (request.headers.get("authorization") !== "Bearer jwt-token") return Response.json({ error: "no" }, { status: 401 });
+        if (url.pathname === "/api/connections/providers" && request.method === "GET")
+          return Response.json(existing.map(name => ({ name, adapter: "openai-chat", baseUrl: "http://x/v1", hasApiKey: false })));
+        if (url.pathname === "/api/connections/providers" && refuse.includes(body?.name))
+          return Response.json({ error: "The engine refused this address" }, { status: 400 });
+        if (url.pathname === "/api/connections/providers") return Response.json({ ok: true });
+        if (url.pathname === "/api/connections/sync") return Response.json({ ok: true });
+        if (url.pathname === "/api/connections/provider-file")
+          return Response.json({ file: `schema: youeye.ai-provider.v1\nproviders:\n  - id: home${body.withKey ? "\n    key: sk-fixture" : ""}\n`, filename: "home.yaml" });
+        return Response.json({ error: "not found" }, { status: 404 });
+      },
+    });
+    return { calls, server };
+  }
+
+  async function run(args: string[], apiUrl: string) {
+    const path = await temporaryConfigPath();
+    await mkdir(dirname(path), { recursive: true });
+    await Bun.write(path, JSON.stringify({ apiUrl, token: "jwt-token" }));
+    const child = Bun.spawn(["bun", "run", "src/index.ts", ...args], {
+      cwd: join(import.meta.dir, ".."), stdout: "pipe", stderr: "pipe",
+      env: { ...process.env, POINTER_CONFIG: path },
+    });
+    return { code: await child.exited, out: await new Response(child.stdout).text(), err: await new Response(child.stderr).text() };
+  }
+
+  async function file(text: string) {
+    const directory = await mkdtemp(join(tmpdir(), "pointer-cli-file-"));
+    temporaryPaths.push(directory);
+    await Bun.write(join(directory, "providers.yaml"), text);
+    return join(directory, "providers.yaml");
+  }
+
+  const twoEntries = `schema: youeye.ai-provider.v1
+providers:
+  - id: litellm
+    base_url: http://litellm:4000/v1
+    key: sk-fixture
+  - id: ollama
+    base_url: http://ollama:11434/v1
+    models: [llama3]
+`;
+
+  test("add --file posts each entry as custom-<id>, skips a name that exists unless --replace, then syncs", async () => {
+    const { calls, server } = fakeServer(["custom-ollama"]);
+    try {
+      const path = await file(twoEntries);
+      const first = await run(["provider", "add", "--file", path], server.url.origin);
+      expect(first.code).toBe(0);
+      const posted = calls.filter(call => call.method === "POST" && call.path === "/api/connections/providers");
+      expect(posted.map(call => call.body.name)).toEqual(["custom-litellm"]);
+      expect(posted[0]!.body.provider).toMatchObject({ adapter: "openai-chat", baseUrl: "http://litellm:4000/v1", apiKey: "sk-fixture" });
+      expect(first.out).toContain("skipped custom-ollama");
+      expect(calls.some(call => call.path === "/api/connections/sync")).toBe(true);
+
+      calls.length = 0;
+      const again = await run(["provider", "add", "--file", path, "--replace"], server.url.origin);
+      expect(again.code).toBe(0);
+      expect(calls.filter(call => call.method === "POST" && call.path === "/api/connections/providers").map(call => call.body.name))
+        .toEqual(["custom-litellm", "custom-ollama"]);
+      // The file has no key for the one it replaces: the server is asked to keep the saved one; a new one is sent as it is.
+      const replacedBodies = calls.filter(call => call.method === "POST" && call.path === "/api/connections/providers").map(call => call.body);
+      expect(replacedBodies[1]).toMatchObject({ name: "custom-ollama", keepKey: true });
+      expect(replacedBodies[0]).not.toHaveProperty("keepKey");
+      expect(again.out).toContain("replaced custom-ollama");
+    } finally { server.stop(true); }
+  });
+
+  test("--replace=true replaces too, and an entry the server refuses does not stop the others", async () => {
+    const { calls, server } = fakeServer(["custom-ollama"], ["custom-litellm"]);
+    try {
+      const path = await file(twoEntries);
+      const result = await run(["provider", "add", "--replace=true", "--file", path], server.url.origin);
+      expect(result.code).toBe(1);
+      expect(calls.filter(call => call.method === "POST" && call.path === "/api/connections/providers").map(call => call.body.name))
+        .toEqual(["custom-litellm", "custom-ollama"]);
+      expect(result.err).toContain("failed custom-litellm: The engine refused this address");
+      expect(result.out).toContain("replaced custom-ollama");
+      expect(calls.some(call => call.path === "/api/connections/sync")).toBe(true);
+    } finally { server.stop(true); }
+  });
+
+  test("a refused file names each problem's field and adds nothing", async () => {
+    const { calls, server } = fakeServer([]);
+    try {
+      const path = await file("schema: youeye.ai-provider.v1\nproviders:\n  - base_url: https://a.example.com/v1\n    defualt_model: x\n");
+      const result = await run(["provider", "add", "--file", path], server.url.origin);
+      expect(result.code).toBe(1);
+      expect(result.err).toContain("providers[0].defualt_model");
+      expect(calls).toHaveLength(0);
+    } finally { server.stop(true); }
+  });
+
+  test("export asks for the key only with --with-key", async () => {
+    const { calls, server } = fakeServer([]);
+    try {
+      const without = await run(["provider", "export", "home"], server.url.origin);
+      expect(without.code).toBe(0);
+      expect(without.out).not.toContain("key:");
+      const withKey = await run(["provider", "export", "home", "--with-key"], server.url.origin);
+      expect(withKey.out).toContain("key: sk-fixture");
+      const before = await run(["provider", "export", "--with-key", "home"], server.url.origin);
+      expect(before.code).toBe(0);
+      const spelled = await run(["provider", "export", "home", "--with-key=true"], server.url.origin);
+      expect(spelled.out).toContain("key: sk-fixture");
+      expect(calls.filter(call => call.path === "/api/connections/provider-file").map(call => call.body))
+        .toEqual([{ name: "home", withKey: false }, { name: "home", withKey: true }, { name: "home", withKey: true }, { name: "home", withKey: true }]);
+    } finally { server.stop(true); }
+  });
+});

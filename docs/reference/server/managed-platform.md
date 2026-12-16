@@ -85,6 +85,32 @@ Rotation is explicit:
 After a committed rotation, rollback means another controlled rotation; the
 old raw credential cannot be reconstructed.
 
+## App providers
+
+A host Market app that serves an OpenAI-compatible API is given to the people
+the host says, as a provider in each one's engine (`app-<app id>`):
+
+| Route | What it does |
+|---|---|
+| `GET /app-providers` | The live records, by id |
+| `GET /app-providers/{id}` | One record; 404 `app_provider_not_found` |
+| `PUT /app-providers/{id}` | Create or replace; 201 when created |
+| `DELETE /app-providers/{id}` | Remove from everyone; 200 even when absent |
+
+`id` is `market:<app id>`. They need `applications.provision` (`management.read`
+for the reads) and the host's lifecycle actor: its issuer is the issuer of every
+person's `sub`. The PUT body is `{name, icon?, provider, state, people}`, where
+`provider` is a [provider file](../provider-file.md) entry without an id (API
+`openai-chat` only; its address is always taken as on the host's network) and
+`people` is the whole list (`[{sub, name?}]`, at most 1000). No
+`Idempotency-Key`: the body is the desired state, so repeating it is safe, and
+an identical PUT changes nothing. Responses list whether there is a key and the
+header names, never their values. Each change is applied to each person's
+engine in the background; `people[].pending` says whose engine has not taken it
+yet. A deleted record stays as a tombstone, so an engine restored from a backup
+loses the provider at its next start. `/capabilities` lists
+`protocols.appProviders: "1"`; an older Pointer has none.
+
 ## Errors and compatibility
 
 Platform errors have one stable envelope containing HTTP `status`, machine

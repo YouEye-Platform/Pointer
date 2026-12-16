@@ -69,7 +69,65 @@ const instanceModelRoutes: SchemaAmendment = {
   },
 };
 
-export const SCHEMA_AMENDMENTS: readonly SchemaAmendment[] = [instanceModelRoutes];
+/** The tables of app providers (Market apps that serve AI models; db/schema.ts). New tables only: an older release
+ *  reading schema 1 never names them, and a database restored into one keeps them unused. */
+export const APP_PROVIDER_TABLES = ["managed_app_providers", "managed_app_provider_people"] as const;
+
+const appProviders: SchemaAmendment = {
+  name: "managed_app_providers",
+  async applied(sql) {
+    const [row] = await sql<{ providers: boolean; people: boolean }[]>`
+      SELECT to_regclass(current_schema() || '.managed_app_providers') IS NOT NULL AS providers,
+             to_regclass(current_schema() || '.managed_app_provider_people') IS NOT NULL AS people
+    `;
+    return Boolean(row?.providers) && Boolean(row?.people);
+  },
+  async apply(sql) {
+    await sql.unsafe(`
+      CREATE TABLE IF NOT EXISTS managed_app_providers (
+        id text PRIMARY KEY,
+        integration_id text NOT NULL REFERENCES platform_integrations(id) ON DELETE RESTRICT,
+        external_id text NOT NULL,
+        engine_name text NOT NULL,
+        name text NOT NULL,
+        icon text,
+        config jsonb NOT NULL,
+        secret text,
+        config_hash text NOT NULL,
+        state text NOT NULL,
+        revision integer DEFAULT 1 NOT NULL,
+        model_ids jsonb,
+        models_hash text,
+        models_read_at timestamp with time zone,
+        created_at timestamp with time zone DEFAULT now() NOT NULL,
+        updated_at timestamp with time zone DEFAULT now() NOT NULL,
+        deleted_at timestamp with time zone,
+        CONSTRAINT managed_app_providers_state_check CHECK (state IN ('running', 'stopped'))
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_managed_app_providers_external ON managed_app_providers (integration_id, external_id);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_managed_app_providers_engine ON managed_app_providers (engine_name);
+      CREATE TABLE IF NOT EXISTS managed_app_provider_people (
+        provider_id text NOT NULL REFERENCES managed_app_providers(id) ON DELETE CASCADE,
+        user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        wanted boolean DEFAULT true NOT NULL,
+        paused boolean DEFAULT false NOT NULL,
+        pick text,
+        picked text,
+        applied text,
+        refresh_models boolean DEFAULT false NOT NULL,
+        attempts integer DEFAULT 0 NOT NULL,
+        next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+        created_at timestamp with time zone DEFAULT now() NOT NULL,
+        updated_at timestamp with time zone DEFAULT now() NOT NULL,
+        CONSTRAINT managed_app_provider_people_pkey PRIMARY KEY (provider_id, user_id),
+        CONSTRAINT managed_app_provider_people_pick_check CHECK (pick IS NULL OR pick IN ('pending', 'none', 'done'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_managed_app_provider_people_user ON managed_app_provider_people (user_id);
+    `);
+  },
+};
+
+export const SCHEMA_AMENDMENTS: readonly SchemaAmendment[] = [instanceModelRoutes, appProviders];
 
 export async function pendingSchemaAmendments(sql: Sql, amendments: readonly SchemaAmendment[] = SCHEMA_AMENDMENTS) {
   const pending: SchemaAmendment[] = [];

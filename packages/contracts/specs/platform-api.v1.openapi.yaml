@@ -224,6 +224,80 @@ paths:
                 $ref: "#/components/schemas/ActorStateReceipt"
         default:
           $ref: "#/components/responses/Error"
+  /app-providers:
+    get:
+      operationId: listAppProviders
+      description: |
+        Market apps that serve AI models, each a provider in the YouEye AI of
+        the people it lists. Deleted records are not listed.
+      responses:
+        "200":
+          description: The live app provider records, by id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppProviderList"
+        default:
+          $ref: "#/components/responses/Error"
+  /app-providers/{appProviderId}:
+    parameters:
+      - $ref: "#/components/parameters/AppProviderId"
+    get:
+      operationId: getAppProvider
+      responses:
+        "200":
+          description: One app provider record (404 app_provider_not_found when absent or deleted)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppProvider"
+        default:
+          $ref: "#/components/responses/Error"
+    put:
+      operationId: putAppProvider
+      description: |
+        Create or replace an app's provider and the people who get it, as the
+        platform's lifecycle actor (people are subjects of the actor's issuer).
+        Pointer adds it to each person's engine as `app-<app id>` in the
+        background. A PUT that changes nothing queues nobody; a person's pause
+        and model pick survive every PUT. No Idempotency-Key: the body is the
+        whole desired state.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AppProviderPutRequest"
+      responses:
+        "200":
+          description: Replaced (or unchanged)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppProvider"
+        "201":
+          description: Created, or a deleted record made live again
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppProvider"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: deleteAppProvider
+      description: |
+        Remove the provider from everyone's engine (the app was removed). The
+        record stays as a tombstone so a restored engine loses it at its next
+        start. Deleting an absent record answers 200.
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppProviderDeleted"
+        default:
+          $ref: "#/components/responses/Error"
   /installations/{externalInstallationId}/disable:
     parameters:
       - $ref: "#/components/parameters/ExternalInstallationId"
@@ -362,6 +436,14 @@ components:
       schema:
         type: string
         pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$"
+    AppProviderId:
+      name: appProviderId
+      in: path
+      required: true
+      description: "`market:<app id>`"
+      schema:
+        type: string
+        pattern: "^market:[a-z0-9][a-z0-9-]{0,62}$"
     RotationId:
       name: rotationId
       in: path
@@ -418,6 +500,9 @@ components:
               const: "1"
             keyRotation:
               const: prepare-commit-abort
+            appProviders:
+              description: The /app-providers routes (absent on an older Pointer)
+              const: "1"
           additionalProperties: false
         surfaces:
           type: object
@@ -757,6 +842,154 @@ components:
           type: string
         installation:
           $ref: "#/components/schemas/Installation"
+      additionalProperties: false
+    AppProviderPutRequest:
+      type: object
+      required: [name, provider, state, people]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        icon:
+          description: A path on the host's own origin (the dashboard's) or an https address
+          type: [string, "null"]
+          maxLength: 501
+        provider:
+          description: |
+            The app's OpenAI-compatible API, as a provider file entry without
+            an id (packages/contracts/src/provider-file.ts). The address is
+            always on the host's own network.
+          type: object
+          required: [base_url]
+          properties:
+            name:
+              type: string
+            api:
+              const: openai-chat
+            base_url:
+              type: string
+              maxLength: 2000
+            key:
+              type: string
+              maxLength: 4000
+            headers:
+              type: object
+              additionalProperties:
+                type: string
+            models:
+              type: array
+              items:
+                type: string
+            default_model:
+              type: string
+            private_network:
+              type: boolean
+          additionalProperties: false
+        state:
+          enum: [running, stopped]
+        people:
+          type: array
+          maxItems: 1000
+          items:
+            type: object
+            required: [sub]
+            properties:
+              sub:
+                type: string
+                minLength: 1
+                maxLength: 255
+              name:
+                type: string
+                minLength: 1
+                maxLength: 200
+            additionalProperties: false
+      additionalProperties: false
+    AppProvider:
+      type: object
+      required: [id, engineName, name, icon, state, revision, provider, models, modelsReadAt, people, updatedAt]
+      properties:
+        id:
+          type: string
+        engineName:
+          type: string
+        name:
+          type: string
+        icon:
+          type: [string, "null"]
+        state:
+          enum: [running, stopped]
+        revision:
+          type: integer
+        provider:
+          description: The key and header values never leave Pointer
+          type: object
+          required: [api, base_url, hasKey, headers]
+          properties:
+            api:
+              const: openai-chat
+            base_url:
+              type: string
+            models:
+              type: array
+              items:
+                type: string
+            default_model:
+              type: string
+            hasKey:
+              type: boolean
+            headers:
+              description: Header names only
+              type: array
+              items:
+                type: string
+          additionalProperties: false
+        models:
+          description: The model ids last read from the app (null before the first read)
+          type: [array, "null"]
+          items:
+            type: string
+        modelsReadAt:
+          type: [string, "null"]
+          format: date-time
+        people:
+          type: array
+          items:
+            type: object
+            required: [sub, paused, pending]
+            properties:
+              sub:
+                type: [string, "null"]
+              paused:
+                type: boolean
+              pending:
+                description: The person's engine has not taken the record's latest change yet
+                type: boolean
+              picked:
+                description: The model Pointer picked for a person who had no working provider
+                type: string
+            additionalProperties: false
+        updatedAt:
+          type: string
+          format: date-time
+      additionalProperties: false
+    AppProviderList:
+      type: object
+      required: [providers]
+      properties:
+        providers:
+          type: array
+          items:
+            $ref: "#/components/schemas/AppProvider"
+      additionalProperties: false
+    AppProviderDeleted:
+      type: object
+      required: [id, deleted]
+      properties:
+        id:
+          type: string
+        deleted:
+          const: true
       additionalProperties: false
     ArchiveReceipt:
       type: object

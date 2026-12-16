@@ -348,20 +348,6 @@ describe.skipIf(!enabled)("managed platform PostgreSQL lifecycle", () => {
     expect(lifecycle.status).toBe(403);
     expect(await lifecycle.json()).toMatchObject({ error: { code: "actor_scope_not_allowed" } });
 
-    const actorAdmin = await assertion({ actor: actorA, admin: true, ownerScope: "actor" });
-    const imported = await request("/api/providers/import", {
-      method: "POST",
-      body: JSON.stringify({ yaml: "id: actor-global\nname: actor-global\nbaseUrl: https://example.com" }),
-    }, actorAdmin);
-    expect(imported.status).toBe(201);
-    const deniedImport = await request("/api/providers/import", {
-      method: "POST", body: JSON.stringify({ yaml: "id: forbidden\nname: Forbidden\nbaseUrl: https://example.com" }),
-    }, await assertion({ actor: actorB, admin: false, permissions, ownerScope: "actor" }));
-    expect(deniedImport.status).toBe(403);
-    const deleted = await request("/api/providers/actor-global", {
-      method: "DELETE",
-    }, await assertion({ actor: actorA, admin: true, ownerScope: "actor" }));
-    expect(deleted.status).toBe(200);
   });
 
   test("routes one managed application through its actor and supports explicit takeover", async () => {
@@ -1360,6 +1346,55 @@ describe.skipIf(!enabled)("managed platform PostgreSQL lifecycle", () => {
         })
       ).status
     ).toBe(200);
+  });
+
+  test("keeps an app's provider as a platform record for the people it admits", async () => {
+    const capabilities = await (await request("/api/platform/v1/capabilities")).json() as any;
+    expect(capabilities.protocols.appProviders).toBe("1");
+    const record = (provider: Record<string, unknown>, people: string[] = ["app-person-a", "app-person-b"]) => JSON.stringify({
+      name: "Ollama", icon: "/market/icons/ollama.png", state: "running", people: people.map(sub => ({ sub })), provider,
+    });
+    // An app's provider has no id of its own and speaks the OpenAI chat API only.
+    const invalid = await request("/api/platform/v1/app-providers/market:ollama", { method: "PUT",
+      body: record({ id: "x", api: "anthropic", base_url: "http://10.20.0.5:11434/v1" }) });
+    expect(invalid.status).toBe(400);
+    expect(((await invalid.json()) as any).error.details.problems.map((problem: any) => problem.path).sort()).toEqual(["provider.api", "provider.id"]);
+    expect((await request("/api/platform/v1/app-providers/ollama", { method: "PUT", body: record({ base_url: "http://10.20.0.5:11434/v1" }) })).status).toBe(400);
+    // A person's own assertion and a read-only one may not set it.
+    expect((await request("/api/platform/v1/app-providers/market:ollama", { method: "PUT", body: record({ base_url: "http://10.20.0.5:11434/v1" }) },
+      await assertion({ actor: { sub: "app-person-a", iss: issuer, name: "A" }, admin: false, ownerScope: "actor", permissions: ["applications.provision"] }))).status).toBe(403);
+    expect((await request("/api/platform/v1/app-providers/market:ollama", { method: "PUT", body: record({ base_url: "http://10.20.0.5:11434/v1" }) },
+      await assertion({ permissions: ["management.read"] }))).status).toBe(403);
+
+    const created = await request("/api/platform/v1/app-providers/market:ollama", { method: "PUT",
+      body: record({ base_url: "http://10.20.0.5:11434/v1", key: "sk-managed-app-key" }) });
+    expect(created.status).toBe(201);
+    const view = await created.json() as any;
+    expect(view).toMatchObject({ id: "market:ollama", engineName: "app-ollama", name: "Ollama", state: "running",
+      provider: { api: "openai-chat", base_url: "http://10.20.0.5:11434/v1", hasKey: true } });
+    expect(view.people.map((person: any) => person.sub)).toEqual(["app-person-a", "app-person-b"]);
+    expect(JSON.stringify(view)).not.toContain("sk-managed-app-key");
+    expect((await request("/api/platform/v1/app-providers/market:ollama", { method: "PUT",
+      body: record({ base_url: "http://10.20.0.5:11434/v1", key: "sk-managed-app-key" }) })).status).toBe(200);
+    const listed = await (await request("/api/platform/v1/app-providers")).json() as any;
+    expect(listed.providers.map((provider: any) => provider.id)).toContain("market:ollama");
+    expect(JSON.stringify(listed)).not.toContain("sk-managed-app-key");
+    const audit = await db.select().from(schema.managementAudit).where(eq(schema.managementAudit.targetId, "market:ollama"));
+    expect(audit.length).toBeGreaterThan(0);
+    expect(JSON.stringify(audit)).not.toContain("sk-managed-app-key");
+
+    // The person the record names is the same Pointer user their own assertions use, with their own "My models".
+    expect((await request("/api/groups", {}, await assertion({
+      actor: { sub: "app-person-a", iss: issuer, name: "Person A" }, admin: false, ownerScope: "actor", permissions: ["management.read"],
+    }))).status).toBe(200);
+    const people = await db.select().from(schema.users).where(and(eq(schema.users.externalIssuer, issuer), eq(schema.users.externalSubject, "app-person-a")));
+    expect(people).toHaveLength(1);
+    expect(people[0]!.name).toBe("Person A");
+    expect(await db.select().from(schema.modelGroups).where(and(eq(schema.modelGroups.userId, people[0]!.id), eq(schema.modelGroups.isDefault, true)))).toHaveLength(1);
+
+    expect((await request("/api/platform/v1/app-providers/market:ollama", { method: "DELETE" })).status).toBe(200);
+    expect((await request("/api/platform/v1/app-providers/market:ollama")).status).toBe(404);
+    expect((await request("/api/platform/v1/app-providers/market:ollama", { method: "DELETE" })).status).toBe(200);
   });
 
   test("never persists delivered credentials in idempotency or audit data", async () => {

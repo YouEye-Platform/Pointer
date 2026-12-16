@@ -7,15 +7,21 @@
     "./model-label": "./src/model-label.ts",
     "./capabilities": "./src/capabilities.ts",
     "./platform-api-v1": "./src/generated/platform-api-v1.ts",
-    "./offered-providers": "./src/offered-providers.ts"
+    "./offered-providers": "./src/offered-providers.ts",
+    "./provider-file": "./src/provider-file.ts"
   },
   "scripts": {
     "generate": "openapi-typescript specs/platform-api.v1.openapi.yaml -o src/generated/platform-api-v1.ts",
     "check": "openapi-typescript specs/platform-api.v1.openapi.yaml -o src/generated/platform-api-v1.ts --check && node scripts/check-capabilities.mjs",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "bun test src"
   },
   "devDependencies": {
     "openapi-typescript": "^7.9.1",
     "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "yaml": "^2.7.0",
+    "zod": "^4.6.7"
   }
 }

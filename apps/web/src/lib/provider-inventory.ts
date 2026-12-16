@@ -5,8 +5,15 @@ import { accountConnection } from "./provider-state";
 export type Preset = { id: string; label: string; adapter: string; baseUrl: string; auth: string;
   oauthProvider?: string; keyOptional?: boolean; dashboardUrl?: string; provider?: Record<string, unknown>;
   responsesPath?: string; chatCompletionsPath?: string; defaultModel?: string;
-  baseUrlChoices?: Array<{ id: string; label: string; baseUrl?: string }> };
-type Provider = { name: string; adapter: string; baseUrl: string; hasApiKey: boolean; hasHeaders?: boolean; authMode?: string; disabled: boolean; connection?: { setup: boolean; label: string } };
+  baseUrlChoices?: Array<{ id: string; label: string; baseUrl?: string }>;
+  /** The app a provider comes from (an app provider): it goes with the app. */
+  app?: AppOfProvider };
+/** A provider an app in the Market brings: the app's name and icon, whether it runs, whether the person paused it. */
+export type AppOfProvider = { name: string; icon?: string; state: "running" | "stopped"; paused: boolean };
+type Provider = { name: string; adapter: string; baseUrl: string; hasApiKey: boolean; hasHeaders?: boolean; authMode?: string; disabled: boolean;
+  connection?: { setup: boolean; label: string };
+  /** An endpoint the owner added and named (Custom, or from a provider file): it can be saved as a file. */
+  custom?: boolean; app?: AppOfProvider };
 type Model = { provider: string; id: string; namespaced: string; displayName?: string; displayNameSource?: string };
 
 export type Inventory = { providers: Provider[]; presets: Preset[]; oauth: string[]; models: Model[] };
@@ -55,17 +62,25 @@ export async function inventory(): Promise<Inventory> {
   ]);
   const presets = [...choices.providers];
   // Endpoints the owner added and named (Custom): no preset or known name of the engine's.
-  const custom = new Set(providers.filter(provider => !knownProvider(presets, provider.name)).map(provider => provider.name));
+  const custom = new Set(providers.filter(provider => !provider.app && !knownProvider(presets, provider.name)).map(provider => provider.name));
+  for (const provider of providers) provider.custom = custom.has(provider.name);
   // The server lists only the sign-ins Pointer offers (@pointer/contracts/offered-providers).
   for (const id of oauth.providers) if (offered(id, "sign-in") && !presets.some(row => row.oauthProvider === id))
     presets.push({ id, label: KNOWN_NAMES[id] ?? readableId(id), adapter: "", baseUrl: "", auth: "oauth", oauthProvider: id });
   for (const provider of providers) if (!presets.some(row => row.id === provider.name || row.oauthProvider === provider.name))
-    presets.push({ id: provider.name, label: provider.name, adapter: provider.adapter, baseUrl: provider.baseUrl, auth: "key" });
+    presets.push({ id: provider.name, label: provider.app?.name ?? provider.name, adapter: provider.adapter, baseUrl: provider.baseUrl, auth: "key",
+      ...(provider.app ? { app: provider.app } : {}) });
   for (const preset of presets) preset.label = providerDisplayName(preset);
   await Promise.all(providers.map(async provider => {
     const preset = presets.find(row => (row.oauthProvider || row.id) === provider.name);
     // The same rule as the server's catalog (connectionUsable): a sign-in needs a usable account, a key provider a
     // key, a Custom endpoint nothing.
+    if (provider.app) {
+      // An app's provider needs nothing from the person: it works while the app runs and they have not paused it.
+      provider.connection = provider.app.state === "stopped" ? { setup: true, label: "The app is stopped" }
+        : { setup: true, label: provider.app.paused ? "Disabled" : "Connected" };
+      return;
+    }
     if (signInConnection({ authMode: provider.authMode, preset })) {
       try {
         const result = await api.get<{ accounts?: Parameters<typeof accountConnection>[0] }>(

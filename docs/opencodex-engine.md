@@ -35,7 +35,11 @@ offers only providers whose terms let a product like it offer them:
   OpenCode Go and Zen, Fireworks FirePass, Chutes and the like);
 - one sign-in that mints an ordinary metered key (OrcaRouter);
 - model servers on the owner's network (Ollama, vLLM, LM Studio, LiteLLM);
-- Custom endpoints the owner adds by address.
+- Custom endpoints the owner adds by address, or from a provider file
+  ([provider-file.md](reference/provider-file.md)): each entry is a Custom
+  endpoint named `custom-<id>`;
+- the models of Market apps that serve them (Ollama, LiteLLM, LocalAI), which
+  YouEye gives to the people each app lets in (below).
 
 Subscription sign-ins whose terms forbid other apps are not offered: ChatGPT,
 Claude, GitHub Copilot, Google's Antigravity, Cursor, the Grok sign-in and the
@@ -74,6 +78,51 @@ ChatGPT slot holds a native Codex sign-in, which a managed engine never makes;
 the engine does not delete it, so Pointer leaves it, unused.) Saved group entries of a removed provider stay, with no live target, so
 a group routes to its next model and the entry works again if the provider is
 added back.
+
+## App providers
+
+A Market app that serves an OpenAI-compatible API (`provides: - type: ai-models`
+in its manifest) is a provider in the engine of **every person the app lets in**,
+named `app-<app id>`, an `openai-chat` provider with `allowPrivateNetwork: true`,
+the app's key or none (`keyOptional`), and `disabled` while the app is stopped or
+the person paused it. The YouEye Control Panel sends one record per app with the
+people it admits (`PUT /api/platform/v1/app-providers/market:<app id>`,
+[managed-youeye.md](managed-youeye.md#app-providers)); Pointer keeps it in its
+own table (`managed_app_providers`, `managed_app_provider_people`) and a
+background job (`services/app-providers.ts`) brings each person's engine in line,
+one person at a time, starting an engine that is not running: a person has the
+app's models before they first open YouEye AI. Every engine start puts the
+person's `app-*` providers right too (adds what is wanted, changes what differs,
+deletes every app provider Pointer knows of that is not theirs, a removed app's
+too), so an engine restored from a backup loses one whose app was removed. A
+person whose engine could not be reached is tried again after 30 s, doubling up
+to an hour; a provider their engine refuses waits the same way by itself, and
+their other app providers still go ahead.
+
+- **Who gets it** is the app's access in YouEye: everyone for a household app,
+  the owner alone for Only me, the members of the chosen groups. A change of
+  access or of the household reaches each engine in the background.
+- **What a person can do:** pause and resume it (`PATCH
+  /api/connections/providers?name=app-…` with `disabled`, kept as their own
+  `paused`, which survives every change the app makes). Editing, a key and
+  removal answer 409 `managed_resource_protected`, and `POST
+  /api/connections/providers` refuses a name starting `app-`: it goes when the
+  app is removed in the Market. A provider file can't save it.
+- **Models that arrive later.** Every 5 minutes Pointer reads each running app's
+  `GET <base_url>/models` once (no engine) and keeps the sorted ids' hash; when
+  the list changed, each person's engine refreshes that provider's models and
+  their catalog is synced, so a model pulled in Ollama after it started appears
+  on its own. A read that fails removes nothing.
+- **A person with no working provider.** When a person is first given an app
+  provider and nothing else in their YouEye AI is usable, the app's first chat
+  model (in the app's order, embedding models skipped) is put first in their
+  "My models" group once it is running with models, so their apps work at once.
+  It happens once per person and app: a model they remove is not added back, and
+  a person who had a working provider, or whose group serves something by then,
+  gets no pick. An empty `secondary` or `utility` slot of any group answers with
+  the `default` model, so a one-model group serves apps that ask for `utility`.
+- **A stopped app** keeps its people; its provider is disabled and its models
+  unavailable until it runs again.
 
 ## Request boundary
 

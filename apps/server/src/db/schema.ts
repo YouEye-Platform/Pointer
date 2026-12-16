@@ -12,6 +12,7 @@ import {
   check,
   date,
   foreignKey,
+  primaryKey,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
@@ -1340,3 +1341,75 @@ export const benchmarkSourceCredentials = pgTable("benchmark_source_credentials"
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+// ── App providers ─────────────────────────────────────────────
+// A Market app that serves AI models (an OpenAI-compatible API) is a provider in the YouEye AI of everyone the app
+// admits. The platform (the Control Panel) keeps one row per app; Pointer adds it to each listed person's engine as
+// `app-<appId>`. Added by a schema 1 amendment (db/schema-amendments.ts), not by the baseline.
+export const managedAppProviders = pgTable(
+  "managed_app_providers",
+  {
+    id: text("id").primaryKey(),
+    integrationId: text("integration_id")
+      .notNull()
+      .references(() => platformIntegrations.id, { onDelete: "restrict" }),
+    externalId: text("external_id").notNull(),
+    engineName: text("engine_name").notNull(),
+    name: text("name").notNull(),
+    icon: text("icon"),
+    // The entry without its secrets: base_url, api, models, default_model.
+    config: jsonb("config").notNull(),
+    // The key and headers, encrypted (services/encryption.ts); null when the app has none.
+    secret: text("secret"),
+    // A hash of everything the engines get (the secret included), so an identical PUT changes nothing.
+    configHash: text("config_hash").notNull(),
+    state: text("state").notNull(),
+    // Raised by every change the engines must take.
+    revision: integer("revision").notNull().default(1),
+    // The app's own model list, in its order, from the last successful read, and its hash.
+    modelIds: jsonb("model_ids"),
+    modelsHash: text("models_hash"),
+    modelsReadAt: timestamp("models_read_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    // Kept after a DELETE, so an engine that still holds `app-<appId>` knows to remove it.
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("idx_managed_app_providers_external").on(t.integrationId, t.externalId),
+    uniqueIndex("idx_managed_app_providers_engine").on(t.engineName),
+    check("managed_app_providers_state_check", sql`${t.state} in ('running', 'stopped')`),
+  ]
+);
+
+export const managedAppProviderPeople = pgTable(
+  "managed_app_provider_people",
+  {
+    providerId: text("provider_id")
+      .notNull()
+      .references(() => managedAppProviders.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    // False once the app no longer admits the person (or the app is gone): removed from their engine; the row stays.
+    wanted: boolean("wanted").notNull().default(true),
+    // The person's own pause; it survives every change from the platform.
+    paused: boolean("paused").notNull().default(false),
+    // The one model picked for a person who had no working provider: null (not decided yet), pending, none or done.
+    pick: text("pick"),
+    picked: text("picked"),
+    // What the person's engine holds: "<revision>/<paused>", or null while it needs the change.
+    applied: text("applied"),
+    // The app's model list changed: the engine reads it again before the catalog sync.
+    refreshModels: boolean("refresh_models").notNull().default(false),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    primaryKey({ name: "managed_app_provider_people_pkey", columns: [t.providerId, t.userId] }),
+    index("idx_managed_app_provider_people_user").on(t.userId),
+    check("managed_app_provider_people_pick_check", sql`${t.pick} is null or ${t.pick} in ('pending', 'none', 'done')`),
+  ]
+);

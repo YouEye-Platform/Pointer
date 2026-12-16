@@ -11,10 +11,11 @@ export function accountConnection(accounts: ConnectionAccount[]) {
   return { setup: true, label: "Paused" };
 }
 
-/** How a connection label reads as state: connected is fine, paused/disabled is the owner's choice, the rest needs action. */
+/** How a connection label reads as state: connected is fine, paused/disabled is the owner's choice (a stopped app is
+ *  the app's), the rest needs action. */
 export function connectionTone(label?: string): "success" | "warning" | undefined {
   if (label === "Connected") return "success";
-  if (label === "Paused" || label === "Disabled") return undefined;
+  if (label === "Paused" || label === "Disabled" || label === "The app is stopped") return undefined;
   return "warning";
 }
 

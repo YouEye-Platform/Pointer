@@ -5,6 +5,8 @@ const methods: Record<string, readonly string[]> = {
   "/api/model-settings": ["PUT"],
   "/api/provider-context-caps": ["GET", "PUT"],
   "/api/custom-models": ["GET", "POST"],
+  // Read a provider's model list again now (an app provider whose app listed new models).
+  "/api/model-discovery/refresh": ["POST"],
   "/api/model-visibility": ["PUT"],
   "/api/provider-presets": ["GET"],
   "/api/key-providers": ["GET"],

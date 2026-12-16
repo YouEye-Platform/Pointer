@@ -10,6 +10,23 @@ import {
   type EnginePreset, type EngineProvider,
 } from "../services/engine-connections";
 import { customEndpoint, offered } from "@pointer/contracts/offered-providers";
+import {
+  APP_PROVIDER_PREFIX, formatProviderFile, fromEngineProvider, parseProviderFile, toEngineProvider, type EngineProviderRow,
+} from "@pointer/contracts/provider-file";
+import { ownerAppProviders, pauseAppProvider } from "../services/app-providers";
+
+const APP_PROTECTED = "This provider comes from an app in the Market: remove the app in the Market to remove it";
+
+/**
+ * Which app provider a request would change, when it would: a provider's row or its keys. Reading, testing and the
+ * person's own model settings stay open.
+ */
+function appProviderTarget(method: string, operation: string, query: URLSearchParams, body: Record<string, unknown> | undefined) {
+  if (method === "GET" || method === "HEAD") return undefined;
+  if (operation !== "/api/providers" && !operation.startsWith("/api/providers/keys")) return undefined;
+  const names = [query.get("name"), body?.name].map(value => typeof value === "string" ? value.trim() : "");
+  return names.find(name => name.startsWith(APP_PROVIDER_PREFIX));
+}
 
 /** Engine lists Pointer narrows to the providers it offers. */
 const offeredLists = new Set(["/api/provider-presets", "/api/oauth/providers", "/api/key-providers", "/api/providers", "/api/models"]);
@@ -45,6 +62,54 @@ app.post("/sync", async c => {
   try { return c.json(await syncEngineCatalog(owner, input.reference !== false)); }
   catch { return c.json({ error: "Model discovery could not finish; retry shortly" }, 502); }
 });
+/**
+ * "Add from a file", first step: what a provider file would add (each entry's engine body, which the screen then sends
+ * through `POST /providers` like the Custom form), or every problem with its field path. Nothing is changed here, and
+ * the screen needs no YAML reader of its own.
+ */
+app.post("/provider-file/read", async c => {
+  const input = await c.req.json().catch(() => null) as { text?: unknown } | null;
+  if (!input || typeof input !== "object" || typeof input.text !== "string")
+    return c.json({ error: "A JSON object with the file's text is required" }, 400);
+  const parsed = parseProviderFile(input.text);
+  if (!parsed.ok) return c.json({ ok: false, problems: parsed.problems });
+  return c.json({ ok: true, providers: parsed.file.providers.map(entry => ({
+    name: entry.name, api: entry.api, baseUrl: entry.base_url, hasKey: Boolean(entry.key),
+    models: entry.models ?? null, defaultModel: entry.default_model ?? null, privateNetwork: entry.private_network,
+    body: toEngineProvider(entry),
+  })) }, 200, { "cache-control": "no-store" });
+});
+
+/**
+ * "Save as a file": one of the owner's Custom endpoints as a provider file (youeye.ai-provider.v1), without its key
+ * unless `withKey` is set. Providers from a preset, a sign-in or an app are not files.
+ */
+app.post("/provider-file", async c => {
+  const owner = c.get("user")?.ownerUserId;
+  if (!owner) return c.json({ error: "Account owner required" }, 403);
+  const input = await c.req.json().catch(() => null) as { name?: unknown; withKey?: unknown } | null;
+  if (!input || typeof input !== "object" || Array.isArray(input) || typeof input.name !== "string" || !input.name.trim()
+    || (input.withKey !== undefined && typeof input.withKey !== "boolean"))
+    return c.json({ error: "A JSON object with a provider name and an optional withKey boolean is required" }, 400);
+  const name = input.name.trim();
+  if (name.startsWith(APP_PROVIDER_PREFIX)) return c.json({ error: APP_PROTECTED, code: "managed_resource_protected" }, 409);
+  try {
+    return await enginePool.run(owner, initialEngineConfig, async engine => {
+      const offer = await engineOffer(engine);
+      const row = (await engineProviders(engine)).find(provider => provider.name === name) as (EngineProvider & EngineProviderRow) | undefined;
+      if (!row || !customEndpoint(name, offer.known))
+        return c.json({ error: "Only an endpoint you added (Custom) can be saved as a file" }, 404);
+      const secrets = input.withKey === true ? await engine.providerSecrets(name) : {};
+      const file = formatProviderFile([fromEngineProvider(row, secrets)]);
+      const filename = `${fromEngineProvider(row).id}.yaml`;
+      return c.json({ file, filename }, 200, { "cache-control": "no-store" });
+    });
+  } catch (error) {
+    if (error instanceof EngineCapacityError)
+      return c.json({ error: "Connection capacity is busy; retry shortly" }, 503, { "retry-after": "5" });
+    return c.json({ error: "Connection service unavailable" }, 502);
+  }
+});
 app.all("/*", async c => {
   const url = new URL(c.req.url);
   const path = "/api" + url.pathname.slice("/api/connections".length) + url.search;
@@ -70,12 +135,30 @@ app.all("/*", async c => {
   }
   const method = c.req.method;
   const operation = path.split("?")[0]!;
+  // App providers go with their app: a new `app-*` is refused, and one of the person's may only be paused or resumed.
+  const appName = appProviderTarget(method, operation, url.searchParams, submitted);
+  const appPause = appName && method === "PATCH" && operation === "/api/providers" && submitted
+    && Object.keys(submitted).length === 1 && typeof submitted.disabled === "boolean";
+  if (appName && method === "POST" && operation === "/api/providers")
+    return c.json({ error: APP_PROTECTED, code: "managed_resource_protected" }, 409);
   try {
     const response = await enginePool.run(owner, initialEngineConfig, async engine => {
       // Pointer offers only the providers on its list (@pointer/contracts/offered-providers), here as well as on screen.
       const offer = await engineOffer(engine);
       const refusal = connectionRefusal(method, operation, url.searchParams, submitted, offer);
       if (refusal) return Response.json({ error: refusal }, { status: 403 });
+      if (appName) {
+        const mine = (await ownerAppProviders(owner)).has(appName);
+        if (mine && appPause) {
+          try { await pauseAppProvider(engine, owner, appName, submitted!.disabled as boolean); }
+          catch (error) {
+            if (error instanceof MediaDefaultError) return Response.json({ error: error.message }, { status: 409 });
+            throw error;
+          }
+          return Response.json({ ok: true, name: appName, disabled: submitted!.disabled });
+        }
+        if (mine) return Response.json({ error: APP_PROTECTED, code: "managed_resource_protected" }, { status: 409 });
+      }
       // The engine refuses to turn off its default or delete it with no enabled replacement; once an OpenAI API key
       // has turned ChatGPT's row off, any connection may be the default, so the default moves away from it first, and
       // back when the engine refuses the request for another reason (a model group still uses the provider).
@@ -87,11 +170,33 @@ app.all("/*", async c => {
           throw error;
         }
       }
+      // Replacing a Custom endpoint from a file without a key (`keepKey`): the engine writes the whole row again, so
+      // the saved key, and the saved headers when the file has none (a file saved without its key has none), are read
+      // back and sent with it. The flag itself is never passed on.
+      let forwarded = body;
+      if (submitted && Object.hasOwn(submitted, "keepKey")) {
+        const { keepKey, ...rest } = submitted;
+        const provider = rest.provider && typeof rest.provider === "object" && !Array.isArray(rest.provider)
+          ? rest.provider as Record<string, unknown> : undefined;
+        const name = typeof rest.name === "string" ? rest.name.trim() : "";
+        if (method === "POST" && operation === "/api/providers" && keepKey === true && provider && !provider.apiKey
+          && name && customEndpoint(name, offer.known)) {
+          const saved = await engine.providerSecrets(name);
+          const { keyOptional: _optional, ...kept } = provider;
+          const noHeaders = !kept.headers || typeof kept.headers !== "object" || !Object.keys(kept.headers).length;
+          rest.provider = {
+            ...(saved.key ? kept : provider),
+            ...(saved.key ? { apiKey: saved.key } : {}),
+            ...(noHeaders && saved.headers ? { headers: saved.headers } : {}),
+          };
+        }
+        forwarded = JSON.stringify(rest);
+      }
       let response: Response;
       try {
         response = await engine.management(path, {
           method, headers: { "content-type": "application/json" },
-          body: body || undefined, signal: c.req.raw.signal,
+          body: forwarded || undefined, signal: c.req.raw.signal,
         });
       } catch (error) { await giveBack?.(); throw error; }
       if (!response.ok) await giveBack?.();
@@ -100,7 +205,16 @@ app.all("/*", async c => {
         const usable = operation === "/api/models"
           ? new Set([...await usableConnections(engine, await engineProviders(engine), offer)].filter(([, ok]) => ok).map(([name]) => name))
           : undefined;
-        return Response.json(offeredList(operation, value, offer, usable));
+        const list = offeredList(operation, value, offer, usable);
+        // The person's app providers carry their app: its name, icon, whether it runs and whether they paused it.
+        if (operation === "/api/providers" && Array.isArray(list)) {
+          const apps = await ownerAppProviders(owner);
+          return Response.json(list.map(row => {
+            const app = apps.get((row as EngineProvider).name);
+            return app ? { ...(row as object), app } : row;
+          }));
+        }
+        return Response.json(list);
       }
       if (response.ok && operation === "/api/oauth/login" && typeof submitted?.provider === "string")
         enginePool.hold(owner, `oauth:${submitted.provider}`);

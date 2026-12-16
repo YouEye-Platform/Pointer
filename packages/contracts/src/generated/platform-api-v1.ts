@@ -138,6 +138,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app-providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * @description Market apps that serve AI models, each a provider in the YouEye AI of
+         *     the people it lists. Deleted records are not listed.
+         */
+        get: operations["listAppProviders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app-providers/{appProviderId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `market:<app id>` */
+                appProviderId: components["parameters"]["AppProviderId"];
+            };
+            cookie?: never;
+        };
+        get: operations["getAppProvider"];
+        /**
+         * @description Create or replace an app's provider and the people who get it, as the
+         *     platform's lifecycle actor (people are subjects of the actor's issuer).
+         *     Pointer adds it to each person's engine as `app-<app id>` in the
+         *     background. A PUT that changes nothing queues nobody; a person's pause
+         *     and model pick survive every PUT. No Idempotency-Key: the body is the
+         *     whole desired state.
+         */
+        put: operations["putAppProvider"];
+        post?: never;
+        /**
+         * @description Remove the provider from everyone's engine (the app was removed). The
+         *     record stays as a tombstone so a restored engine loses it at its next
+         *     start. Deleting an absent record answers 200.
+         */
+        delete: operations["deleteAppProvider"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/installations/{externalInstallationId}/disable": {
         parameters: {
             query?: never;
@@ -274,6 +326,11 @@ export interface components {
                 credentialDelivery: "1";
                 /** @constant */
                 keyRotation: "prepare-commit-abort";
+                /**
+                 * @description The /app-providers routes (absent on an older Pointer)
+                 * @constant
+                 */
+                appProviders?: "1";
             };
             surfaces: {
                 /** @constant */
@@ -418,6 +475,77 @@ export interface components {
             rotationId: string;
             installation: components["schemas"]["Installation"];
         };
+        AppProviderPutRequest: {
+            name: string;
+            /** @description A path on the host's own origin (the dashboard's) or an https address */
+            icon?: string | null;
+            /**
+             * @description The app's OpenAI-compatible API, as a provider file entry without
+             *     an id (packages/contracts/src/provider-file.ts). The address is
+             *     always on the host's own network.
+             */
+            provider: {
+                name?: string;
+                /** @constant */
+                api?: "openai-chat";
+                base_url: string;
+                key?: string;
+                headers?: {
+                    [key: string]: string;
+                };
+                models?: string[];
+                default_model?: string;
+                private_network?: boolean;
+            };
+            /** @enum {unknown} */
+            state: "running" | "stopped";
+            people: {
+                sub: string;
+                name?: string;
+            }[];
+        };
+        AppProvider: {
+            id: string;
+            engineName: string;
+            name: string;
+            icon: string | null;
+            /** @enum {unknown} */
+            state: "running" | "stopped";
+            revision: number;
+            /** @description The key and header values never leave Pointer */
+            provider: {
+                /** @constant */
+                api: "openai-chat";
+                base_url: string;
+                models?: string[];
+                default_model?: string;
+                hasKey: boolean;
+                /** @description Header names only */
+                headers: string[];
+            };
+            /** @description The model ids last read from the app (null before the first read) */
+            models: string[] | null;
+            /** Format: date-time */
+            modelsReadAt: string | null;
+            people: {
+                sub: string | null;
+                paused: boolean;
+                /** @description The person's engine has not taken the record's latest change yet */
+                pending: boolean;
+                /** @description The model Pointer picked for a person who had no working provider */
+                picked?: string;
+            }[];
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        AppProviderList: {
+            providers: components["schemas"]["AppProvider"][];
+        };
+        AppProviderDeleted: {
+            id: string;
+            /** @constant */
+            deleted: true;
+        };
         ArchiveReceipt: {
             installationId: string;
             externalInstallationId: string;
@@ -452,6 +580,8 @@ export interface components {
     };
     parameters: {
         ExternalInstallationId: string;
+        /** @description `market:<app id>` */
+        AppProviderId: string;
         RotationId: string;
         IdempotencyKey: string;
     };
@@ -727,6 +857,112 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ActorStateReceipt"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listAppProviders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The live app provider records, by id */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppProviderList"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getAppProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `market:<app id>` */
+                appProviderId: components["parameters"]["AppProviderId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One app provider record (404 app_provider_not_found when absent or deleted) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppProvider"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    putAppProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `market:<app id>` */
+                appProviderId: components["parameters"]["AppProviderId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AppProviderPutRequest"];
+            };
+        };
+        responses: {
+            /** @description Replaced (or unchanged) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppProvider"];
+                };
+            };
+            /** @description Created, or a deleted record made live again */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppProvider"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    deleteAppProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `market:<app id>` */
+                appProviderId: components["parameters"]["AppProviderId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppProviderDeleted"];
                 };
             };
             default: components["responses"]["Error"];
