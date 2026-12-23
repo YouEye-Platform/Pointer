@@ -128,7 +128,22 @@ type PlatformClaims = {
   };
 };
 
+type AuthFailure =
+  | "missing_assertion" | "invalid_assertion" | "key_fetch_failed" | "key_fetch_timeout"
+  | "signature" | "expired" | "issuer_mismatch" | "subject_mismatch" | "audience_mismatch"
+  | "integration_inactive" | "actor_inactive" | "database_error" | "replayed" | "actor_scope";
+
+class PlatformAuthFailure extends Error {
+  constructor(readonly reason: AuthFailure) { super(reason); }
+}
+
+function keyFetchReason(error: unknown) {
+  return error instanceof jose.errors.JWKSTimeout ? "key_fetch_timeout" : "key_fetch_failed";
+}
+
 let remoteJwks: ReturnType<typeof jose.createRemoteJWKSet> | null = null;
+let warmedWithoutRequest = false;
+let firstKeyMissReload: Promise<void> | undefined;
 
 function platformKeySet() {
   if (!config.platform) throw new Error("Managed platform configuration is unavailable");
@@ -137,9 +152,44 @@ function platformKeySet() {
       cooldownDuration: config.platform.jwksCooldownSeconds * 1000,
       cacheMaxAge: config.platform.jwksCacheSeconds * 1000,
       timeoutDuration: 5_000,
+      // Keep a stalled response body under the same deadline. JOSE reports JSON parse errors generically,
+      // so read the body here where a timeout can still be distinguished from malformed JSON.
+      [jose.customFetch]: async (url, options) => {
+        try {
+          const response = await fetch(url, options);
+          if (response.status !== 200) {
+            await response.body?.cancel().catch(() => undefined);
+            return response;
+          }
+          return new Response(await response.arrayBuffer());
+        } catch (error) {
+          throw options.signal?.reason ?? error;
+        }
+      },
     });
   }
   return remoteJwks;
+}
+
+/** Warm the same cache used by request verification. The listener can start while YouEye ID is coming up. */
+export function warmPlatformKeys() {
+  if (!config.platform) return;
+  const keys = platformKeySet();
+  let delay = 1_000;
+  warmedWithoutRequest = true;
+  async function warm() {
+    if (keys.fresh) return;
+    try {
+      await keys.reload();
+    } catch (error) {
+      console.warn(`[platform-auth] key warm-up: ${keyFetchReason(error)}`);
+      setTimeout(() => {
+        if (!keys.jwks()) void warm();
+      }, delay).unref();
+      delay = Math.min(delay * 2, 60_000);
+    }
+  }
+  void warm();
 }
 
 export async function verifyPlatformAssertionWithKeySet(
@@ -156,9 +206,9 @@ export async function verifyPlatformAssertionWithKeySet(
     requiredClaims: ["sub", "iat", "exp", "jti", "act", "pointer_permissions", "pointer_admin"],
   });
 
+  if (payload.sub !== platform.subject) throw new PlatformAuthFailure("subject_mismatch");
   if (
-    payload.sub !== platform.subject
-    || typeof payload.iat !== "number"
+    typeof payload.iat !== "number"
     || typeof payload.exp !== "number"
     || typeof payload.jti !== "string"
     || payload.jti.length < 8
@@ -234,7 +284,51 @@ export async function verifyPlatformAssertionWithKeySet(
 }
 
 export async function verifyPlatformAssertion(token: string): Promise<PlatformClaims> {
-  return verifyPlatformAssertionWithKeySet(token, platformKeySet());
+  const keys = platformKeySet();
+  return verifyPlatformAssertionWithKeySet(token, async (header, jws) => {
+    const readKey = async () => {
+      try {
+        const key = await keys(header, jws);
+        warmedWithoutRequest = false;
+        return key;
+      } catch (error) {
+        if (!(error instanceof jose.errors.JWKSNoMatchingKey) || (!warmedWithoutRequest && !firstKeyMissReload)) throw error;
+        // One refresh if ID rotated after warm-up, before any request found a key. Later misses use JOSE's cooldown.
+        warmedWithoutRequest = false;
+        firstKeyMissReload ??= keys.reload().finally(() => { firstKeyMissReload = undefined; });
+        await firstKeyMissReload;
+        return keys(header, jws);
+      }
+    };
+    try {
+      try {
+        return await readKey();
+      } catch (error) {
+        if (!(error instanceof jose.errors.JWKSTimeout)) throw error;
+        // The first fetch may have raced YouEye ID's startup. JOSE joins concurrent fetches.
+        return await readKey();
+      }
+    } catch (error) {
+      if (error instanceof jose.errors.JWKSNoMatchingKey || error instanceof jose.errors.JWKSMultipleMatchingKeys) {
+        throw new PlatformAuthFailure("signature");
+      }
+      throw new PlatformAuthFailure(keyFetchReason(error));
+    }
+  });
+}
+
+function assertionFailure(error: unknown): AuthFailure {
+  if (error instanceof PlatformAuthFailure) return error.reason;
+  if (error instanceof jose.errors.JWTExpired) return "expired";
+  if (error instanceof jose.errors.JWTClaimValidationFailed) {
+    if (error.claim === "iss") return "issuer_mismatch";
+    if (error.claim === "aud") return "audience_mismatch";
+    if (error.claim === "sub") return "subject_mismatch";
+  }
+  if (error instanceof jose.errors.JWSSignatureVerificationFailed || error instanceof jose.errors.JOSEAlgNotAllowed) {
+    return "signature";
+  }
+  return "invalid_assertion";
 }
 
 function bearerToken(value: string | undefined) {
@@ -316,7 +410,7 @@ async function ensureExternalActor(
         .where(eq(schema.users.id, user.id)).returning();
     }
     if (!user || (options.requireActive && user.state !== "active")) {
-      throw new Error("External user is disabled");
+      throw new PlatformAuthFailure("actor_inactive");
     }
     return user;
   });
@@ -339,32 +433,42 @@ export const platformAuthMiddleware = createMiddleware<{
     );
   }
 
+  c.set("requestId", currentRequestId);
+  const logRefusal = (reason: AuthFailure) => console.warn(`[platform-auth] ${reason} requestId=${currentRequestId}`);
+  const refuse = (reason: AuthFailure) => {
+    logRefusal(reason);
+    if (reason === "database_error" || reason === "key_fetch_failed" || reason === "key_fetch_timeout") {
+      return platformError(c, 503, "platform_auth_unavailable", "Platform authentication is temporarily unavailable", { retryable: true });
+    }
+    return platformError(c, 401, "platform_auth_invalid", reason === "missing_assertion"
+      ? "Platform authentication is required" : "Platform authentication is invalid");
+  };
+
   const token = bearerToken(c.req.header("Authorization"));
-  if (!token) {
-    return platformError(c, 401, "platform_auth_invalid", "Platform authentication is required");
+  if (!token) return refuse("missing_assertion");
+
+  let claims: PlatformClaims;
+  try {
+    claims = await verifyPlatformAssertion(token);
+  } catch (error) {
+    return refuse(assertionFailure(error));
   }
 
   try {
-    const [claims, integration] = await Promise.all([
-      verifyPlatformAssertion(token),
-      loadManagedIntegration(),
-    ]);
-    if (
-      !integration
-      || integration.ownerKind !== "service"
-      || integration.ownerState !== "active"
-      || integration.expectedIssuer !== claims.issuer
-      || integration.expectedSubject !== claims.subject
-      || integration.expectedAudience !== config.platform.audience
-    ) {
-      return platformError(c, 401, "platform_auth_invalid", "Platform authentication is invalid");
+    const integration = await loadManagedIntegration();
+    if (!integration || integration.ownerKind !== "service" || integration.ownerState !== "active") {
+      return refuse("integration_inactive");
     }
+    if (integration.expectedIssuer !== claims.issuer) return refuse("issuer_mismatch");
+    if (integration.expectedSubject !== claims.subject) return refuse("subject_mismatch");
+    if (integration.expectedAudience !== config.platform.audience) return refuse("audience_mismatch");
 
     if (isMutation(c.req.method)) {
       try {
         await markAssertionUsed(integration.id, claims);
       } catch (error) {
         if (uniqueViolation(error)) {
+          logRefusal("replayed");
           return platformError(
             c,
             409,
@@ -378,6 +482,7 @@ export const platformAuthMiddleware = createMiddleware<{
 
     const lifecycleRoute = c.req.path === "/api/platform/v1" || c.req.path.startsWith("/api/platform/v1/");
     if (lifecycleRoute && claims.ownerScope === "actor") {
+      logRefusal("actor_scope");
       return platformError(c, 403, "actor_scope_not_allowed", "Personal assertions cannot call platform lifecycle routes");
     }
     const actorUser = await ensureExternalActor(claims, {
@@ -401,8 +506,6 @@ export const platformAuthMiddleware = createMiddleware<{
       assertionJti: claims.jti,
       assertionExpiresAt: claims.expiresAt,
     };
-    c.set("requestId", currentRequestId);
-    c.set("user", principal);
     await db
       .update(schema.platformIntegrations)
       .set({ lastAuthenticatedAt: new Date(), updatedAt: new Date() })
@@ -412,8 +515,9 @@ export const platformAuthMiddleware = createMiddleware<{
           eq(schema.platformIntegrations.state, "active")
         )
       );
-  } catch {
-    return platformError(c, 401, "platform_auth_invalid", "Platform authentication is invalid");
+    c.set("user", principal);
+  } catch (error) {
+    return refuse(error instanceof PlatformAuthFailure ? error.reason : "database_error");
   }
   await next();
 });

@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { createStandaloneApp } from "../app";
 import { db, schema } from "../db";
 import { signJwt } from "../middleware/auth";
-import { enginePool } from "../services/engine";
+import { enginePool, initialEngineConfig } from "../services/engine";
 import { drainUsageWrites } from "../services/usage-telemetry";
 
 const enabled = process.env.POINTER_ENGINE_POSTGRES_TEST === "1";
@@ -63,6 +63,9 @@ check("models appear only once their provider is added, and go when it is remove
   // An unoffered provider is refused, a Custom endpoint name is not.
   expect((await call("/api/connections/providers", "POST", { name: "zai", provider: { apiKey: "fixture-coding-plan-key" } })).status).toBe(403);
   expect((await call("/api/connections/oauth/login", "POST", { provider: "anthropic" })).status).toBe(403);
+  // A Custom endpoint can't reach a subscription or agent program through the engine adapter it names.
+  expect((await call("/api/connections/providers", "POST", { name: "home-agent",
+    provider: { adapter: "cursor-acp", baseUrl: `http://127.0.0.1:${upstream.port}/v1`, allowPrivateNetwork: true } })).status).toBe(403);
 
   // The OpenAI API key brings its models.
   await json(await call("/api/connections/providers", "POST", { name: "openai-apikey",
@@ -92,4 +95,31 @@ check("models appear only once their provider is added, and go when it is remove
   await json(await call("/api/connections/sync", "POST", {}), 200);
   expect(await accountModels()).toBeGreaterThanOrEqual(2);
   expect((await json(await call("/api/connections/models"), 200) as any[]).every(row => row.provider === "home-lab")).toBe(true);
+
+  // An endpoint the owner named before the engine learned the name (its oMLX preset, which Pointer does not offer)
+  // stays theirs: the sync, which removes connections of providers no longer offered, keeps it and its models. It
+  // is written to the engine directly, as an earlier engine stored it.
+  const stored = await enginePool.run(owner, initialEngineConfig, engine => engine.management("/api/providers", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "omlx",
+      provider: { adapter: "openai-chat", baseUrl: `http://127.0.0.1:${upstream!.port}/v1`, allowPrivateNetwork: true } }) }));
+  expect(stored.status).toBe(200);
+  await json(await call("/api/connections/sync", "POST", {}), 200);
+  expect((await json(await call("/api/connections/providers"), 200) as any[]).map(row => row.name)).toContain("omlx");
+  expect((await json(await call("/api/connections/models"), 200) as any[]).some(row => row.provider === "omlx")).toBe(true);
+  // A new connection by that name is not added: the engine would fill it from its own entry for the provider.
+  expect((await call("/api/connections/providers", "POST", { name: "rapid-mlx",
+    provider: { adapter: "openai-chat", baseUrl: `http://127.0.0.1:${upstream.port}/v1`, allowPrivateNetwork: true } })).status).toBe(403);
+
+  // Endpoints saved through the API before Pointer checked adapters: one that drives an agent program (Kiro's adapter)
+  // goes at the next sync with its key; one that speaks Gemini's API, which Pointer offers, stays.
+  for (const [name, adapter] of [["home-agent", "kiro"], ["home-gemini", "google"]]) {
+    const saved = await enginePool.run(owner, initialEngineConfig, engine => engine.management("/api/providers", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name,
+        provider: { adapter, baseUrl: `http://127.0.0.1:${upstream!.port}/v1`, apiKey: "fixture-key", allowPrivateNetwork: true } }) }));
+    expect(saved.status).toBe(200);
+  }
+  await json(await call("/api/connections/sync", "POST", {}), 200);
+  const kept = (await json(await call("/api/connections/providers"), 200) as any[]).map(row => row.name);
+  expect(kept).not.toContain("home-agent");
+  expect(kept).toEqual(expect.arrayContaining(["home-gemini", "omlx", "home-lab"]));
 }, 120000);

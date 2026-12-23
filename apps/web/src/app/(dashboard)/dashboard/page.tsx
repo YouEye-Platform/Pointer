@@ -206,12 +206,13 @@ export default function OverviewPage() {
     {connections && configured.length > 0 && <Section id="providers" title={translateInterface("Providers")} actions={<Link className="btn btn-quiet" href="/providers">{translateInterface("Manage providers")}</Link>}>
       <ul className="list">{configured.map(provider => {
         const preset = presetOf(provider.name);
+        const name = provider.app?.name || preset?.label || provider.name;
         const label = provider.connection?.label ?? "Connection status unavailable";
         const fix = connectionFix(label);
         const count = connections.models.filter(model => model.provider === provider.name).length;
         return <li key={provider.name}><div className="list-row wide">
-          <span className="row-lead"><IconAvatar iconKey={preset?.id || provider.name} name={preset?.label || provider.name} size={28} /></span>
-          <div className="row-main"><Link href={providerHref(provider.name)}><strong>{preset?.label || provider.name}</strong></Link><span className="row-sub">{translateInterface("{count} discovered models", {count})}</span></div>
+          <span className="row-lead"><IconAvatar iconKey={provider.app ? undefined : preset?.id || provider.name} src={provider.app?.icon} name={name} size={28} /></span>
+          <div className="row-main"><Link href={providerHref(provider.name)}><strong>{name}</strong></Link><span className="row-sub">{translateInterface("{count} discovered models", {count})}</span></div>
           <div className="row-meta"><StateWord tone={connectionTone(label)}>{translateInterface(label)}</StateWord></div>
           <div className="row-end">{fix ? <Link className="btn btn-sm" href={providerHref(provider.name)}>{translateInterface(fix)}</Link> : <Link className="btn btn-quiet btn-sm" href={providerHref(provider.name)}>{translateInterface("Manage")}</Link>}</div>
         </div></li>;

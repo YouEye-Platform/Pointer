@@ -54,11 +54,34 @@ The list is `packages/contracts/src/offered-providers.ts`, one line per engine
 provider id with the provider's terms page beside it. It is an allowlist: a
 provider the engine adds in a later release stays hidden until someone reads its
 terms and adds its line. To offer a provider, check its terms allow a product
-like Pointer to offer it, then add one line with the link.
+like Pointer to offer it, then add one line with the link (also for a provider
+the engine added after the list began: an offered name is an engine provider's,
+never a Custom endpoint).
+
+A Custom endpoint is any name that is not an engine provider's. An owner may
+have named one before a later engine added a provider of that name (an `omlx`
+endpoint for a local server, before 2.100.28 added an oMLX preset). Pointer
+stored connections for any engine provider only until the list began, with
+2.100.21; since then it stores one only for a provider on the list. So a name
+the engine learned after 2.100.21 that Pointer does not offer stays a Custom
+endpoint: shown, usable, open to changes and never deleted
+(`ENGINE_PROVIDERS_BEFORE_OFFER_LIST` in the same file). A new connection by
+such a name is refused, though: the engine fills a row of that name from its own
+entry for the provider (address, models, headers), which nobody has reviewed. An id taken off the
+list later that is not in that set goes to `KNOWN_UNLISTED_PROVIDERS`, so its
+connections are still removed.
 
 Pointer's server applies the list to every engine answer the screens read
 (presets, sign-ins, key providers, connections and models) and refuses, with 403,
-a sign-in, a key or a new connection for a provider that is not on it. A provider
+a sign-in, a key or a new connection for a provider that is not on it (a name
+the engine learned after the list began is a Custom endpoint, as above). It also
+refuses a connection, new or changed, that names an engine adapter other than
+the three APIs a Custom endpoint offers (OpenAI Chat Completions, OpenAI
+Responses, Anthropic Messages) or its offered provider's own (Gemini's, Azure
+OpenAI's, Ollama Cloud's): the others drive subscriptions and agent programs
+(Cursor, Kiro, Claude Code, Mistral Vibe), which Pointer does not offer. A
+connection already stored on such an adapter is removed like those providers'
+(below); a stored Custom endpoint keeps any API an offered provider speaks. A provider
 on the list is usable, and its models are listed, only once it is set up: a key
 (or headers) for a key provider, at least one signed-in account that needs no new
 sign-in and is not paused for a sign-in, nothing for a server on the owner's
@@ -70,7 +93,7 @@ engine needs a default provider) but is never shown or usable.
 When an owner's engine starts, and on every catalog sync, Pointer deletes what the
 engine still stores for providers it no longer offers: their sign-ins, the
 ChatGPT accounts signed in through Pointer, and connections the owner added with
-their keys. A box updating to this release therefore loses those sign-ins and
+their keys, also one whose adapter drives a subscription or agent program. A box updating to this release therefore loses those sign-ins and
 keys; API keys, model servers and Custom endpoints stay. Each removal is one
 server log line naming the provider and how many, never a token or an account.
 With nothing stored, the check only reads the engine's lists. (The engine's main
@@ -283,10 +306,10 @@ invoke Pointer's former provider authentication/discovery handlers.
 
 ## Packaging and updates
 
-The dependency is pinned to published OpenCodex 2.100.22 (registry git head
-`2f939dc8f2d7396d657bc025bf07ea276276c3e0`). No upstream source files are patched.
+The dependency is pinned to published OpenCodex 2.100.29 (registry git head
+`1a216681c443bbfef0536810d99b72aa6660d9e2`). No upstream source files are patched.
 Both build paths must retain the engine package, its worker entrypoint and all
-upstream runtime assets. The headless artifact carries Bun 1.4.5.
+upstream runtime assets. The headless artifact carries Bun 1.5.0.
 
 `POINTER_ENGINE_STATE_DIR` selects private persistent storage.
 `POINTER_ENGINE_PROCESSES` defaults to two concurrent owner processes;
@@ -310,8 +333,10 @@ same way by 2.100.12 and by 2.79.0: a provider with two keys, a combo, a custom
 model, a display name and model costs are all listed, and a request through the
 provider is answered.
 State written by 2.100.19 is read the same way by 2.100.17, state written by
-2.100.21 the same way by 2.100.19, and state written by 2.100.22 the same way by
-2.100.21.
+2.100.21 the same way by 2.100.19, state written by 2.100.22 the same way by
+2.100.21, state written by 2.100.25 the same way by 2.100.22, state written
+by 2.100.28 the same way by 2.100.25 and by 2.100.22, and state written by
+2.100.29 the same way by 2.100.28 and by 2.100.22.
 
 2.100.17 keeps every management route and the configuration Pointer writes;
 its new settings are optional (more compaction instructions, denied models, a
@@ -346,6 +371,63 @@ sign-ins and coding services that also list it (the ChatGPT sign-in, Copilot,
 Devin, Kiro, CodeBuddy) are not offered, so it does not appear through them. The
 ChatGPT sign-in's GPT-5.6 ceiling drops to 872,000 tokens and the engine's
 default subagent models move to GPT-6.3 Astra; Pointer offers neither.
+
+2.100.23 to 2.100.25 add or change no management route Pointer calls, no
+worker export, dependency or setting, and move no stored state at first start;
+they add no provider, preset or sign-in. A failed provider save now restores
+the whole in-memory configuration. For key providers: a 403 or 429 that
+names a concurrent-request limit is a short rate limit (five seconds or its
+Retry-After) rather than a spent quota or a refused key; a Mistral key refused
+for its scope makes that one request try the provider's other keys, and the
+saved active key stays as it is. Chat Completions requests for a reasoning
+model to an OpenAI, Azure OpenAI or Copilot address (in Pointer, a Custom
+endpoint there) no longer carry temperature or top_p; the OpenAI API key and
+Azure presets use Responses and are unchanged. OpenCode
+Go's DeepSeek V4 Pro gets its context size and reasoning levels, and its
+four free models stay usable when the shared allowance runs out. A Custom
+endpoint the owner points at Volcengine Ark's agent or coding plan address gets
+that plan's model list when it has none; the offered Volcengine preset has no
+address choice, so it stays pay-as-you-go. The worker's memory watchdog may now
+run a garbage collection while no request is running, at most once a minute.
+
+2.100.26 to 2.100.28 change no management route Pointer calls, no worker export
+(`loadConfig`, `saveConfig`, `startServer`) and no dependency. Provider rows
+gain an optional `embeddingModels` list and ChatGPT pool accounts an
+`ultraFast` flag; new settings (`autoSpeed`, `agyDelegation`,
+`compactionOverflowShrink`, provider `omitImageDetail` and
+`messagePhaseInference`, image and tool limits a model may declare) are optional,
+and nothing Pointer writes is refused. At first start the engine adds MiniMax-M4
+to a MiniMax connection whose saved model list is still the engine's earlier
+default, which 2.100.25 reads as one more model, and rebuilds its usage filter
+index (version 6; an older engine rebuilds its own). New provider ids: oMLX and
+Rapid-MLX (local servers), ModAPI, Nodecode, and the Cursor and Mistral Vibe
+agent adapters, none offered; no new sign-in. Command Code's key calls move to
+its `/v1` address. New management routes (a session inspector, short-lived
+links, reset-credit confirmation, the effective auto-review settings) are not
+ones Pointer forwards, and the engine reaches no new host by default.
+
+2.100.29 changes no worker export, dependency or setting, moves no stored state
+Pointer keeps, and adds no provider, preset or sign-in. Of the management
+routes Pointer forwards, only `GET /api/models` changes, and only for a Remote
+Link child's passive read. Requests to Command Code's provider API (an offered
+key provider) now carry a `CommandCode-Session-Id` header, which that API
+requires from 2026-12-23. The engine hashes it from the request's conversation
+signals; for Pointer's requests that is the private `session_id` Pointer sends,
+a hash that names no person or key. It stays the same across a conversation's
+turns when the calling app names its conversation in a header
+(`x-opencode-session`, `session_id`, `session-id`, `thread-id`,
+`x-claude-code-session-id` or `x-session-id`); without one, Pointer's
+`session_id` is per request, and so is the header. Embeddings and requests to
+other providers do not carry it; a Test model run sends a fresh id per test.
+The rest changes Remote Link (a new overrides route Pointer does not forward,
+and passive model and config reads for a linked child), Windows lock and npm
+cleanup, the inbound WebSocket bridge (Pointer uses HTTP), admission checks on
+`/v1/memories` (not forwarded), encrypted-reasoning recovery (a verification
+error ending in a short relay tag is recognized; a refusal marked not to be
+retried is remembered for the blobs it named, never for the whole identity), a
+Responses replay that no longer edits the caller's input items, blank
+`metadata.user_id` and `thread-id` values that are now ignored, and adapters
+Pointer does not offer (Kiro, the Antigravity and Mistral Vibe agents).
 
 Changes adopted with 2.100.12:
 

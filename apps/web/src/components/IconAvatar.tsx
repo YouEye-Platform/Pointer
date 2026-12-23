@@ -6,14 +6,20 @@ import { brandIcon } from "@/lib/brand-icons";
 
 
 /** A provider's mark: its brand icon, an app's own icon (`src`, a provider an app brings), else its initials. */
-export function IconAvatar({ iconKey, name, size = 28, src }: { iconKey?: string | null; name: string; size?: number; src?: string }) {
-  const [failed, setFailed] = useState(false);
+export function IconAvatar({ iconKey, name, size = 28, src }: { iconKey?: string | null; name: string; size?: number; src?: string | null }) {
+  const [failedSrc, setFailedSrc] = useState<string>();
   const { normalized, file } = brandIcon(iconKey);
-  const own = src && !failed ? src : undefined;
-  const branded = Boolean(file && !failed);
+  const own = src && src !== failedSrc ? src : undefined;
+  const brand = file && `/icons/brands/${file}`;
+  const branded = !src && brand && brand !== failedSrc ? brand : null;
   if (own) return <span className="icon-avatar" data-icon-kind="app" style={{ width: size, height: size }} aria-label={name} title={name}>
-    <Image src={own} alt="" width={size} height={size} unoptimized onError={() => setFailed(true)} />
+    {/* This URL belongs to the host. The embedded next/image shim resolves bundled artwork under Pointer's asset base. */}
+    {/* eslint-disable-next-line @next/next/no-img-element */}
+    <img src={own} alt="" width={size} height={size} onError={() => setFailedSrc(own)} />
   </span>;
+
+  const initials = name.match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu)
+    ?.slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase();
 
   return (
     <span
@@ -27,15 +33,15 @@ export function IconAvatar({ iconKey, name, size = 28, src }: { iconKey?: string
     >
       {branded ? (
         <Image
-          src={`/icons/brands/${file}`}
+          src={branded}
           alt=""
           width={size}
           height={size}
           unoptimized
-          onError={() => setFailed(true)}
+          onError={() => setFailedSrc(branded)}
         />
       ) : (
-        <span aria-hidden="true" className="provider-monogram">{name.split(/[^A-Za-z0-9]+/).filter(Boolean).slice(0, 2).map(word => word[0]).join("").toUpperCase() || "?"}</span>
+        <span aria-hidden="true" className="provider-monogram">{initials || "?"}</span>
       )}
     </span>
   );

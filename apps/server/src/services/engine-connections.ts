@@ -117,6 +117,31 @@ export const offeredSignIns = (ids: readonly string[]) => ids.filter(id => offer
 
 const NOT_OFFERED = "Pointer does not offer this provider. Connect one with an API key, a model server on your network or a custom endpoint.";
 const NOT_OFFERED_ADDRESS = "Pointer does not offer this provider's plan at this address. Use its pay-as-you-go address with an API key.";
+const NOT_OFFERED_API = "Pointer does not offer this API for a connection. Use OpenAI Chat Completions, OpenAI Responses or Anthropic Messages.";
+
+/**
+ * The APIs a new or changed connection may speak: the three a Custom endpoint offers, and an offered provider's own
+ * (Gemini's, Azure OpenAI's, Ollama Cloud's). The engine's other adapters drive subscriptions and agent programs
+ * (Cursor, Kiro, Claude Code, Mistral Vibe and the like), which Pointer does not offer, so a connection can't reach one
+ * by naming its adapter.
+ */
+const ENDPOINT_ADAPTERS = new Set(["openai-chat", "openai-responses", "anthropic"]);
+const presetAdapters = (preset: EnginePreset) => [preset.adapter, preset.provider?.adapter].filter(value => typeof value === "string");
+function adapterOffered(adapter: string | undefined, preset: EnginePreset | undefined): boolean {
+  if (adapter === undefined || ENDPOINT_ADAPTERS.has(adapter)) return true;
+  return preset !== undefined && presetAdapters(preset).includes(adapter);
+}
+
+/**
+ * Whether a stored connection speaks an API Pointer offers. A provider on the list: as for a change (above). A Custom
+ * endpoint: any API an offered provider speaks, so an endpoint saved through the API with Gemini's or Azure OpenAI's
+ * stays; one that drives a subscription or agent program does not.
+ */
+function storedAdapterOffered(row: Pick<EngineProvider, "name" | "adapter">, offer: EngineOffer): boolean {
+  if (!customEndpoint(row.name, offer.known)) return adapterOffered(row.adapter, offeredPresetOf(offer, row.name));
+  return row.adapter === undefined || ENDPOINT_ADAPTERS.has(row.adapter)
+    || offeredPresets(offer.presets).some(preset => presetAdapters(preset).includes(row.adapter!));
+}
 
 /** Requests that end or remove something, never refused: signing out, cancelling a sign-in. */
 const ENDING_OPERATIONS = new Set(["/api/oauth/logout", "/api/oauth/login/cancel"]);
@@ -139,15 +164,25 @@ export function connectionRefusal(method: string, operation: string, query: URLS
   if (operation === "/api/providers" && method === "POST") {
     const name = text(body?.name);
     if (!name) return undefined;
-    if (customEndpoint(name, offer.known)) return undefined;
     const provider = body?.provider && typeof body.provider === "object" ? body.provider as Record<string, unknown> : {};
-    const signIn = signInConnection({ authMode: text(provider.authMode), preset: offeredPresetOf(offer, name) });
+    // A name the engine knows is never a new Custom endpoint, even one it learned after the offered list began: the
+    // engine fills a row of that name from its own entry (address, models, headers). An owner's endpoint saved under
+    // such a name before stays theirs (customEndpoint), and can be changed, but not added again.
+    const custom = customEndpoint(name, offer.known) && !offer.known.has(name);
+    const preset = custom ? undefined : offeredPresetOf(offer, name);
+    if (!adapterOffered(text(provider.adapter), preset)) return NOT_OFFERED_API;
+    if (custom) return undefined;
+    const signIn = signInConnection({ authMode: text(provider.authMode), preset });
     if (!offered(name, signIn ? "sign-in" : "key")) return NOT_OFFERED;
     // The engine itself refuses a new connection without an address.
     return offeredEndpoint(name, text(provider.baseUrl)) ? undefined : NOT_OFFERED_ADDRESS;
   }
-  if (operation === "/api/providers" && method === "PATCH" && !offeredEndpoint(text(query.get("name")) ?? "", text(body?.baseUrl)))
-    return NOT_OFFERED_ADDRESS;
+  if (operation === "/api/providers" && method === "PATCH") {
+    const name = text(query.get("name")) ?? "";
+    if (!adapterOffered(text(body?.adapter), customEndpoint(name, offer.known) ? undefined : offeredPresetOf(offer, name)))
+      return NOT_OFFERED_API;
+    if (!offeredEndpoint(name, text(body?.baseUrl))) return NOT_OFFERED_ADDRESS;
+  }
   for (const name of [text(query.get("name")), text(query.get("provider"))?.toLowerCase(), text(body?.name), text(body?.provider)?.toLowerCase()]) {
     if (!name || customEndpoint(name, offer.known)) continue;
     if (!offered(name)) return NOT_OFFERED;
@@ -178,7 +213,8 @@ const removalLog = (provider: string, count: number, what: string) =>
 /**
  * Delete what an owner's engine stores for providers Pointer no longer offers: every sign-in of an
  * unoffered sign-in provider, every ChatGPT pool account (not the engine's main slot, see `stored`), and every
- * unoffered provider the owner added with its keys. The built-in ChatGPT row stays (the engine needs a default provider; it is hidden and never usable).
+ * unoffered provider the owner added with its keys, and every connection that drives a subscription or agent program
+ * through its adapter (storedAdapterOffered), with its keys. The built-in ChatGPT row stays (the engine needs a default provider; it is hidden and never usable).
  * Nothing stored means GET calls only. Returns how many things were removed.
  */
 export async function removeUnofferedConnections(engine: EngineProcess): Promise<number> {
@@ -201,7 +237,7 @@ export async function removeUnofferedConnections(engine: EngineProcess): Promise
     if (await engineCall(engine, `/api/codex-auth/accounts?id=${encodeURIComponent(account.id as string)}`, "DELETE")) chatgptCount++;
   if (chatgptCount) { removalLog("ChatGPT", chatgptCount, "stored sign-in"); removed += chatgptCount; }
   for (const row of rows) {
-    if (row.name === CHATGPT_CONNECTION || offeredRow(row, offer)) continue;
+    if (row.name === CHATGPT_CONNECTION || (offeredRow(row, offer) && storedAdapterOffered(row, offer))) continue;
     const keys = await engineJson(engine, `/api/providers/keys?name=${encodeURIComponent(row.name)}`)
       .then(value => records(value, "keys"), () => []);
     let count = 0;

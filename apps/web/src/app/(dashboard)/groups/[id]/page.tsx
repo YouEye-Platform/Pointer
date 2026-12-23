@@ -15,6 +15,7 @@ import { type CatalogDetailResponse, type CatalogListResponse, type CatalogModel
 import type { GroupDetail, GroupEntry } from "@/lib/groups";
 import { ModelKindBadge } from "@/components/ModelKindBadge";
 import { kindOf, moveWithinSection, splitByKind } from "@/lib/model-kind";
+import { useAppProviderIcons } from "@/lib/app-provider-icons";
 import { useProviderLabel } from "@/lib/provider-names";
 
 export default function GroupDetailPage() {
@@ -23,6 +24,7 @@ export default function GroupDetailPage() {
   const id = decodeURIComponent(String(useParams<{ id: string }>().id));
   const router = useRouter();
   const [group, setGroup] = useState<GroupDetail | null>(null);
+  const icons = useAppProviderIcons(group);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [adding, setAdding] = useState(false);
@@ -159,7 +161,7 @@ export default function GroupDetailPage() {
           <EmptyState icon="box" title={translateInterface("No models in this group")} actions={<button className="btn-primary" onClick={() => setAdding(true)}><Icon name="plus" size={16} />{translateInterface("Add model")}</button>}>
             <p>{translateInterface("Add an available model to establish the first routing slot.")}</p>
           </EmptyState>
-        ) : sections.chat.length > 0 && <EntryList entries={sections.chat} media={false} busy={busy} onMove={move} onUpdate={updateEntry} onRemove={setRemovingEntry} onChangeProvider={setChangingProvider} />}
+        ) : sections.chat.length > 0 && <EntryList icons={icons} entries={sections.chat} media={false} busy={busy} onMove={move} onUpdate={updateEntry} onRemove={setRemovingEntry} onChangeProvider={setChangingProvider} />}
         <details className="disclosure">
           <summary>{translateInterface("Automatic routing aliases")}<Icon name="chevron" size={16} /></summary>
           <p className="disclosure-body help">{translateInterface("the first enabled chat model receives big / opus / default, the second medium / sonnet / secondary, and the third small / haiku / utility. They are accepted by the gateway but not listed by the models API.")}</p>
@@ -168,7 +170,7 @@ export default function GroupDetailPage() {
 
       {sections.media.length > 0 && <Section id="group-media" title={translateInterface("Image, speech and video models")} description={translateInterface("Apps call these through their own routes: /v1/images/generations, /v1/audio/transcriptions and /v1/videos. They never receive the routing aliases.")}>
         {sections.media.some(entry => kindOf(entry) === "tts") && <p className="help">{translateInterface("Text-to-speech models are listed here but no route serves them yet.")}</p>}
-        <EntryList entries={sections.media} media busy={busy} onMove={move} onUpdate={updateEntry} onRemove={setRemovingEntry} onChangeProvider={setChangingProvider} />
+        <EntryList icons={icons} entries={sections.media} media busy={busy} onMove={move} onUpdate={updateEntry} onRemove={setRemovingEntry} onChangeProvider={setChangingProvider} />
       </Section>}
 
       <GroupRouting groupId={id} entries={sections.chat} />
@@ -195,7 +197,8 @@ export default function GroupDetailPage() {
 }
 
 /** One section of a group's models (chat, or image, speech and video), in the order Pointer tries them. */
-function EntryList({ entries, media, busy, onMove, onUpdate, onRemove, onChangeProvider }: {
+function EntryList({ icons, entries, media, busy, onMove, onUpdate, onRemove, onChangeProvider }: {
+  icons: ReadonlyMap<string, string>;
   entries: GroupEntry[];
   media: boolean;
   busy: string;
@@ -219,7 +222,7 @@ function EntryList({ entries, media, busy, onMove, onUpdate, onRemove, onChangeP
           <span className="entry-main">
             <span className="entry-model"><IconAvatar iconKey={entry.modelIconKey} name={entry.modelName} size={24} /><strong>{entry.modelName}</strong>{entry.creator && <span className="muted">{entry.creator}</span>}{entry.needsReview && <span className="tag" data-tone="warning">{translateInterface("Needs review")}</span>}</span>
             <span className="entry-provider">
-              <IconAvatar iconKey={entry.providerIconKey} name={providerLabel(entry.providerName)} size={16} /><span>{providerLabel(entry.providerName)}</span><code title={entry.rawModelId}>{entry.rawModelId}</code>
+              <IconAvatar iconKey={entry.providerIconKey} src={icons.get(entry.providerId)} name={providerLabel(entry.providerName)} size={16} /><span>{providerLabel(entry.providerName)}</span><code title={entry.rawModelId}>{entry.rawModelId}</code>
               {!entry.providerAvailable && <StateWord tone="danger">{translateInterface("Provider not added")}</StateWord>}
               {entry.catalogEntityId && <button className="btn-quiet btn-sm" disabled={busy === entry.id} onClick={() => onChangeProvider(entry)}>{translateInterface("Change provider")}</button>}
             </span>

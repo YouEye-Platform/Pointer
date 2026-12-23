@@ -124,7 +124,7 @@ export function offeredEndpoint(id: string, baseUrl: string | undefined): boolea
   return !hosts.includes(host);
 }
 
-/** The preset id of a Custom endpoint; the owner names each one, and any name that is not an engine provider's is theirs. */
+/** The preset id of a Custom endpoint; the owner names each one, and any name that is not an engine provider's is theirs (see customEndpoint). */
 export const CUSTOM_PRESET = "custom";
 
 /** Whether Pointer offers `id` connected the way `way` says ("key" also covers a key-optional local server). */
@@ -136,12 +136,42 @@ export function offered(id: string, way?: OfferedWay): boolean {
 }
 
 /**
+ * Every provider id the engine named (presets and their sign-ins, sign-ins, key providers) when Pointer began
+ * offering only the providers above, with OpenCodex 2.100.21. Until then a box could store a connection for any of
+ * them; since then Pointer stores one only for a provider it offers. So a stored name that a later engine learned,
+ * and that Pointer does not offer, can only be a Custom endpoint the owner named before the engine knew it (an
+ * "omlx" endpoint for a local server stays the owner's when the engine adds an oMLX preset): it is kept and shown as
+ * one, never deleted. An id taken off the offered list later that is not in this set goes to KNOWN_UNLISTED_PROVIDERS,
+ * so that its connections are still removed.
+ */
+export const ENGINE_PROVIDERS_BEFORE_OFFER_LIST: ReadonlySet<string> = new Set([
+  "abliteratedllm", "aimlapi", "aistupidlevel", "alibaba", "alibaba-token-plan", "alibaba-token-plan-intl",
+  "anthropic", "anthropic-apikey", "anthropic2", "antigravity-acp", "azure-openai", "baseten", "bizrouter",
+  "cerebras", "cheapaimodel", "chutes", "claude-cli", "cline", "cline-pass", "cloudflare-ai-gateway",
+  "cloudflare-workers-ai", "codebuddy", "codebuddy-cn", "command-code", "commandcode", "crusoe", "cursor",
+  "deepinfra", "deepseek", "devin", "digitalocean", "dsh-account", "featherless", "firepass", "fireworks",
+  "github-copilot", "gitlab-duo", "google", "google-antigravity", "google-vertex", "groq", "huggingface",
+  "hyperbolic", "jev", "kilo", "kimi", "kimi-code", "kimi-responses", "kiro", "litellm", "lm-studio",
+  "m365-copilot", "meta-model", "mimo", "minimax", "minimax-cn", "mistral", "modelflare", "moonshot", "morph",
+  "nanogpt", "nebius", "neuralwatt", "nous", "novita", "nscale", "nvidia", "ollama", "ollama-cloud", "openai",
+  "openai-apikey", "opencode-go", "opencode-zen", "opendesign-go", "opengateway", "openrouter", "opper",
+  "orcarouter", "orcarouter-oauth", "packycode", "parallel", "qianfan", "qoder", "qoder-cn", "qwen-cloud",
+  "runapi", "sambanova", "scaleway", "siliconflow", "step-cli", "stepfun", "synthetic", "tencent-coding-plan",
+  "together", "tokenlab", "umans", "venice", "vercel-ai-gateway", "vllm", "volcengine", "volcengine-agent-plan",
+  "volcengine-coding-plan", "vultr", "workbuddy-ai", "xai", "xiaomi", "xiaomi-mimo", "zai", "zed", "zenmux",
+  "zhipu-bigmodel", "zhipu-bigmodel-coding", "zhipu-bigmodel-responses",
+]);
+
+/**
  * Whether a provider name belongs to a Custom endpoint the owner added: a name that is not one of the
  * engine's providers. `known` is every provider id the engine named (its presets, sign-ins and key
- * providers); the retired and hidden ids above count as known too.
+ * providers); the retired and hidden ids above count as known too. A name the engine learned after
+ * Pointer's list began, and that Pointer does not offer, stays a Custom endpoint
+ * (ENGINE_PROVIDERS_BEFORE_OFFER_LIST); the server still refuses a new connection by such a name.
  */
 export function customEndpoint(name: string, known: Iterable<string>): boolean {
   if (KNOWN_UNLISTED_PROVIDERS.includes(name) || name === CUSTOM_PRESET) return false;
+  if (!Object.hasOwn(OFFERED_PROVIDERS, name) && !ENGINE_PROVIDERS_BEFORE_OFFER_LIST.has(name)) return true;
   for (const id of known) if (id === name) return false;
   return true;
 }

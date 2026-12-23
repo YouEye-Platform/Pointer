@@ -17,9 +17,11 @@ import { operationalSettings, pruneExpiredUsage } from "./services/system-settin
 import { startUsageReceiptReplay, drainUsageWrites } from "./services/usage-telemetry";
 import { createBunFetchHandler } from "./http-runtime";
 import { sourceRefreshDelayMs } from "./services/source-refresh-schedule";
+import { warmPlatformKeys } from "./middleware/auth";
 import { startAppProviderJobs } from "./services/app-providers";
 
 async function startup() {
+  warmPlatformKeys();
   await registry.initialize();
   await ensureManagedIntegration();
   // App providers are the platform's records: their queue and their apps' model lists run whenever it can send them.

@@ -48,8 +48,8 @@ describe("YouEye release manifest", () => {
     expect(manifest).not.toHaveProperty("branch");
     expect(manifest).not.toHaveProperty("commit");
     expect(manifest.runtime.schemaVersion).toBe(LATEST_POINTER_SCHEMA_VERSION);
-    expect(manifest.runtime.bun).toBe('1.4.5 (bundled)');
-    expect(manifest.runtime.engine).toEqual({package: '@bitkyc08/opencodex', version: '2.100.22'});
+    expect(manifest.runtime.bun).toBe('1.5.0 (bundled)');
+    expect(manifest.runtime.engine).toEqual({package: '@bitkyc08/opencodex', version: '2.100.29'});
     expect(manifest.entrypoints.ui).toBe('ui/manifest.json');
     expect(manifest.entrypoints.managedStart).toBe('start.js');
     expect(manifest).not.toHaveProperty("requiresYouEye");

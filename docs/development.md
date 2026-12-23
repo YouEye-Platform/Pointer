@@ -4,10 +4,10 @@
 
 Use the versions pinned at the repository root:
 
-- Node.js 26.15.0;
-- pnpm 12.29.0;
+- Node.js 26.15.1;
+- pnpm 12.30.1;
 - TypeScript 5.9.3;
-- Bun 1.4.5;
+- Bun 1.5.0;
 - PostgreSQL 17 for integration tests.
 
 Run `pnpm install --frozen-lockfile` after the lockfile is committed. Provider
@@ -159,7 +159,7 @@ Outputs are written to `.artifacts/` and are intentionally ignored by Git.
 The server artifact contains source, CLI, the numbered schema migrations
 (starting with the baseline), the guarded migration runner and resolved dependencies so
 Bun can load provider handlers dynamically and the exact release can apply its
-schema. The web artifact is Next.js standalone output.
+schema. The web artifact is Next.js 16.5.3 standalone output.
 
 Create a development database with the same runner used for releases
 (`db:migrate`):

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { connectionUsable, customEndpoint, offered } from "@pointer/contracts/offered-providers";
+import { connectionUsable, customEndpoint, ENGINE_PROVIDERS_BEFORE_OFFER_LIST, offered } from "@pointer/contracts/offered-providers";
 import { offeredList } from "../routes/connections";
 import type { EngineProcess } from "@pointer/engine";
 import { connectionRefusal, MediaDefaultError, offeredPresets, offeredRow, offeredSignIns, releaseDefault, type EngineOffer, type EnginePreset } from "./engine-connections";
@@ -19,7 +19,7 @@ const presets: EnginePreset[] = [
 ];
 const offer: EngineOffer = {
   presets, signIns: ["anthropic", "orcarouter-oauth", "xai-grok", "github-copilot"],
-  known: new Set(["qwen-cloud", "openai", "openai-apikey", "ollama", "xai", "xai-grok", "orcarouter-oauth", "anthropic", "zai", "made-up-future-provider", "github-copilot"]),
+  known: new Set(["qwen-cloud", "openai", "openai-apikey", "ollama", "xai", "xai-grok", "orcarouter-oauth", "anthropic", "zai", "made-up-future-provider", "github-copilot", "omlx"]),
 };
 const query = (value = "") => new URLSearchParams(value);
 
@@ -37,6 +37,47 @@ describe("the offered provider list", () => {
     expect(customEndpoint("zai", offer.known)).toBe(false);
     expect(customEndpoint("custom", offer.known)).toBe(false);
     expect(customEndpoint("meta-muse", offer.known)).toBe(false);
+  });
+  test("a name the engine learned after the offered list began, and that Pointer does not offer, stays a Custom endpoint", () => {
+    // An owner's "omlx" endpoint, saved before the engine added an oMLX preset, is neither hidden nor removed.
+    expect(customEndpoint("omlx", offer.known)).toBe(true);
+    expect(offeredRow({ name: "omlx", authMode: "key" }, offer)).toBe(true);
+    expect(offeredList("/api/providers", [{ name: "omlx" }, { name: "zai" }], offer)).toEqual([{ name: "omlx" }]);
+    expect(connectionRefusal("PATCH", "/api/providers", query("name=omlx"), { disabled: true }, offer)).toBeUndefined();
+    expect(connectionRefusal("POST", "/api/providers/keys", query("name=omlx"), { apiKey: "fixture" }, offer)).toBeUndefined();
+    // A new one by that name is not added: the engine would fill it from its own (unreviewed) entry.
+    expect(connectionRefusal("POST", "/api/providers", query(), { name: "omlx", provider: { baseUrl: "http://mac.example.test:8000/v1" } }, offer)).toBeString();
+    expect(connectionRefusal("POST", "/api/providers", query(), { name: "made-up-future-provider", provider: { adapter: "openai-chat", baseUrl: "https://api.example.test/v1" } }, offer)).toBeString();
+    // Names the engine knew before the list began keep their rule: offered or removed.
+    expect(customEndpoint("zai", offer.known)).toBe(false);
+    expect(customEndpoint("openai", offer.known)).toBe(false);
+    expect(customEndpoint("groq", new Set(["groq"]))).toBe(false);
+  });
+  test("the names of before the list began leave out Custom", () => {
+    expect(ENGINE_PROVIDERS_BEFORE_OFFER_LIST.has("custom")).toBe(false);
+    expect(ENGINE_PROVIDERS_BEFORE_OFFER_LIST.has("zai")).toBe(true);
+  });
+  test("a connection speaks a Custom endpoint's APIs or its offered provider's own, never a subscription or agent adapter", () => {
+    const withGoogle: EngineOffer = { ...offer, presets: [...presets, { id: "google", auth: "key", adapter: "google" }], known: new Set([...offer.known, "google"]) };
+    const add = (name: string, adapter?: string) => connectionRefusal("POST", "/api/providers", query(),
+      { name, provider: { apiKey: "fixture", baseUrl: "http://lab.example.test/v1", ...(adapter === undefined ? {} : { adapter }) } }, withGoogle);
+    const change = (name: string, adapter: string) => connectionRefusal("PATCH", "/api/providers", query(`name=${name}`), { adapter }, withGoogle);
+    for (const adapter of [undefined, "openai-chat", "openai-responses", "anthropic"]) {
+      expect(add("custom-lab", adapter)).toBeUndefined();
+      expect(add("groq", adapter)).toBeUndefined();
+    }
+    for (const adapter of ["cursor", "cursor-acp", "vibe-acp", "claude-cli", "kiro", " Cursor ", "google", ""]) {
+      expect(add("custom-lab", adapter)).toBeString();
+      expect(add("other-lab", adapter)).toBeString();
+      expect(add("groq", adapter)).toBeString();
+      expect(change("custom-lab", adapter)).toBeString();
+    }
+    // Gemini's API key speaks Google's API, its own preset's adapter, and nothing else of the kind.
+    expect(add("google", "google")).toBeUndefined();
+    expect(change("google", "google")).toBeUndefined();
+    expect(add("google", "agy-acp")).toBeString();
+    expect(change("custom-lab", "openai-responses")).toBeUndefined();
+    expect(connectionRefusal("PATCH", "/api/providers", query("name=custom-lab"), { disabled: true }, withGoogle)).toBeUndefined();
   });
   test("presets: offered ones and Custom, xAI as a key provider, no unlisted ones", () => {
     const shown = offeredPresets(presets);

@@ -62,7 +62,7 @@ Copy the `.tgz` and matching `.sha256` files over an authenticated channel.
 Verify each sidecar on the target before extraction.
 
 The YouEye entrypoint additionally requires the exact source commit, source
-epoch, dedicated work/output directories, Node 26.15.0, pnpm 12.29.0, Bun 1.4.5,
+epoch, dedicated work/output directories, Node 26.15.1, pnpm 12.30.1, Bun 1.5.0,
 and the reviewed offline pnpm store supplied by the permanent builder. It fails
 on a mismatched checkout, invalid optional checkout source locator, moving
 dependency resolution, network fallback, or an ambiguous output directory.

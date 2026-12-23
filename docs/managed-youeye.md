@@ -38,6 +38,10 @@ capability constants cannot drift.
 Set `POINTER_DEPLOYMENT_MODE=managed`, distinct management and inference bind
 addresses/ports, and the platform issuer, audience, subject, integration ID
 and HTTPS JWKS URL. Only loopback HTTP JWKS URLs are accepted for local tests.
+Pointer warms the key cache in the background at startup and retries one timed-out key read during verification.
+A failed key read or authentication database operation returns retryable HTTP 503 (`platform_auth_unavailable`).
+Invalid assertions still return HTTP 401. Pointer logs the refusal class and request ID without the assertion.
+
 Signing algorithms are restricted to approved asymmetric RS/ES algorithms.
 
 The platform controls installation lifecycle and receives one-time credential

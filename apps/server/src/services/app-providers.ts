@@ -198,7 +198,7 @@ export async function putAppProvider(principal: ManagementPrincipal, externalId:
     if (revised && staying.length) await tx.update(schema.managedAppProviderPeople).set(queue)
       .where(and(eq(schema.managedAppProviderPeople.providerId, provider.id), inArray(schema.managedAppProviderPeople.userId, staying)));
     const queued = revised ? userIds.size + leaving.length : added.length + returning.length + leaving.length;
-    return { provider, created, queued, revised, people: userIds.size };
+    return { provider, created, queued, people: userIds.size };
   });
   await auditManagementAction({
     principal, action: "app_provider.put", targetType: "app_provider", targetId: externalId,
@@ -206,8 +206,10 @@ export async function putAppProvider(principal: ManagementPrincipal, externalId:
     outcome: "success",
   }).catch(() => console.error("[audit] Failed to append the app provider audit"));
   if (result.queued) kickAppProviderQueue();
-  // A new record or a new address: its models are read now, not in up to 5 minutes.
-  if (jobsStarted && result.revised && result.provider.state === "running" && !result.provider.modelsHash) void resyncAppProviderModels({ only: result.provider.id }).catch(() => {});
+  // A lifecycle PUT can mean an update at the same address. Read its models now even when the record matches.
+  if (jobsStarted && result.provider.state === "running") {
+    void refreshAppModels(result.provider).catch(() => console.log("[pointer] App model list could not be read"));
+  }
   return { status: result.created ? 201 : 200, response: await recordView(result.provider) };
 }
 
@@ -338,18 +340,46 @@ const needsWork = (row: OwnerRow) => wanted(row)
   ? row.person.applied !== target(row.provider, row.person) || row.person.refreshModels
   : row.person.applied !== REMOVED;
 
-/**
- * One owner's turn: their engine takes every change of their app providers, the catalog is synced, a model is picked
- * where step "pick" says so, and each row is marked done only if nothing changed it meanwhile.
- */
+/** Apply due provider changes for one person, joining their queue turn before reading their model inventory. */
 export function processAppProviderOwner(owner: string, runner: AppProviderRunner = defaultRunner) {
-  return ownerTurn(owner, () => processOwner(owner, runner));
+  return ownerTurn(owner, async () => {
+    const rows = await ownerRows(owner);
+    const now = new Date();
+    const work = rows.filter(row => needsWork(row) && row.person.nextAttemptAt <= now);
+    if (!work.length) return true;
+    try {
+      await processOwner(owner, runner, rows, work);
+      return true;
+    } catch (error) {
+      // A refusal backs off only the refused names. Do not postpone a change received during this turn.
+      const refused = error instanceof AppProviderRefusedError ? error.names : undefined;
+      const failed = work.filter(row => !refused || refused.includes(row.provider.engineName));
+      const attempts = Math.max(0, ...failed.map(row => row.person.attempts)) + 1;
+      const wait = Math.min(30_000 * 2 ** (attempts - 1), MAX_BACKOFF_MS);
+      for (const row of failed) {
+        await db.update(schema.managedAppProviderPeople).set({ attempts, nextAttemptAt: new Date(Date.now() + wait) })
+          .where(and(eq(schema.managedAppProviderPeople.userId, owner), eq(schema.managedAppProviderPeople.providerId, row.provider.id),
+            sameTime(schema.managedAppProviderPeople.updatedAt, row.person.updatedAt),
+            sql`(select revision from managed_app_providers where id = ${row.provider.id}) = ${row.provider.revision}`));
+      }
+      console.log(refused
+        ? `[pointer] A person's engine refused ${refused.join(", ")}; retrying those in ${Math.round(wait / 1000)} s`
+        : `[pointer] App providers could not reach a person's engine (${error instanceof Error ? error.name : "error"}); retrying in ${Math.round(wait / 1000)} s`);
+      return false;
+    }
+  });
 }
 
-async function processOwner(owner: string, runner: AppProviderRunner) {
-  const rows = await ownerRows(owner);
-  const work = rows.filter(needsWork);
-  if (!work.length) return;
+/** Test model includes changes from any app update whose model list is already being read. */
+export async function prepareAppProviderModels(owner: string) {
+  if (appModelReads.size) {
+    const rows = await ownerRows(owner);
+    await Promise.allSettled(rows.filter(wanted).map(row => appModelReads.get(row.provider.id)));
+  }
+  await processAppProviderOwner(owner);
+}
+
+async function processOwner(owner: string, runner: AppProviderRunner, rows: OwnerRow[], work: OwnerRow[]) {
   const fresh = new Set(rows.filter(row => wanted(row) && (row.person.pick === null || row.person.pick === "pending")).map(row => row.provider.engineName));
   const decided = new Map<string, "pending" | "none">();
   let refused: string[] = [];
@@ -368,7 +398,12 @@ async function processOwner(owner: string, runner: AppProviderRunner) {
     for (const row of work.filter(row => wanted(row) && row.person.refreshModels && row.provider.state === "running" && !row.person.paused
       && !failed.has(row.provider.engineName))) {
       // The engine keeps a provider's model list for minutes: the app listed new ones, so it reads them now.
-      await engineCall(engine, "/api/model-discovery/refresh", "POST", { provider: row.provider.engineName }).catch(() => undefined);
+      try {
+        const refreshed = await engineCall(engine, "/api/model-discovery/refresh", "POST", { provider: row.provider.engineName });
+        if (!refreshed.ok) refused.push(row.provider.engineName);
+      } catch {
+        refused.push(row.provider.engineName);
+      }
     }
     const after = await usableConnections(engine, engineRows, offer);
     return Response.json({ usable: [...after].filter(([, ok]) => ok).map(([name]) => name) });
@@ -495,22 +530,7 @@ async function dueOwners(): Promise<string[]> {
 export async function runAppProviderQueue(runner: AppProviderRunner = defaultRunner) {
   let failed = 0;
   for (const owner of await dueOwners()) {
-    try { await processAppProviderOwner(owner, runner); }
-    catch (error) {
-      failed++;
-      // A name the engine refused waits by itself; when the engine could not be reached at all, every row does.
-      const refused = error instanceof AppProviderRefusedError ? error.names : undefined;
-      const rows = (await ownerRows(owner)).filter(row => needsWork(row) && (!refused || refused.includes(row.provider.engineName)));
-      const attempts = Math.max(0, ...rows.map(row => row.person.attempts)) + 1;
-      const wait = Math.min(30_000 * 2 ** (attempts - 1), MAX_BACKOFF_MS);
-      if (rows.length) await db.update(schema.managedAppProviderPeople)
-        .set({ attempts, nextAttemptAt: new Date(Date.now() + wait) })
-        .where(and(eq(schema.managedAppProviderPeople.userId, owner),
-          inArray(schema.managedAppProviderPeople.providerId, rows.map(row => row.provider.id))));
-      console.log(refused
-        ? `[pointer] A person's engine refused ${refused.join(", ")}; retrying those in ${Math.round(wait / 1000)} s`
-        : `[pointer] App providers could not reach a person's engine (${error instanceof Error ? error.name : "error"}); retrying in ${Math.round(wait / 1000)} s`);
-    }
+    if (!await processAppProviderOwner(owner, runner)) failed++;
   }
   return { failed };
 }
@@ -549,46 +569,53 @@ async function readAppModels(provider: ProviderRow): Promise<string[] | undefine
   } catch { return undefined; }
 }
 
+const appModelReads = new Map<string, Promise<boolean>>();
+
+/** Lifecycle and periodic reads of one endpoint finish in order, including after a same-address update. */
+function refreshAppModels(provider: ProviderRow): Promise<boolean> {
+  const previous = appModelReads.get(provider.id);
+  const read = (previous ? previous.catch(() => false) : Promise.resolve()).then(async () => {
+    const ids = await readAppModels(provider);
+    if (!ids) return false;
+    const modelsHash = hash([...ids].sort());
+    const now = new Date();
+    const changed = await db.transaction(async tx => {
+      // Read the current hash under the row lock: an earlier scan may have changed it without a new revision.
+      const [current] = await tx.select({ modelsHash: schema.managedAppProviders.modelsHash }).from(schema.managedAppProviders)
+        .where(and(eq(schema.managedAppProviders.id, provider.id), eq(schema.managedAppProviders.revision, provider.revision)))
+        .for("update");
+      if (!current) return false;
+      const changed = modelsHash !== current.modelsHash;
+      await tx.update(schema.managedAppProviders).set({ modelIds: ids, modelsHash, modelsReadAt: now })
+        .where(eq(schema.managedAppProviders.id, provider.id));
+      if (changed) await tx.update(schema.managedAppProviderPeople)
+        .set({ refreshModels: true, attempts: 0, nextAttemptAt: now, updatedAt: now })
+        .where(and(eq(schema.managedAppProviderPeople.providerId, provider.id), eq(schema.managedAppProviderPeople.wanted, true)));
+      return changed;
+    });
+    if (changed) kickAppProviderQueue();
+    return changed;
+  }).finally(() => { if (appModelReads.get(provider.id) === read) appModelReads.delete(provider.id); });
+  appModelReads.set(provider.id, read);
+  return read;
+}
+
 /**
- * Read each running app's model list once (no engine); when it changed, every person who has the provider gets a
- * catalog sync of it. An app that does not answer changes nothing.
+ * Read each running app's model list (no engine). A changed list queues the catalog sync for each person who
+ * has the provider. An app that does not answer changes nothing.
  */
-export async function resyncAppProviderModels(options: { only?: string } = {}) {
+export async function resyncAppProviderModels() {
   const providers = await db.select().from(schema.managedAppProviders).where(and(
     isNull(schema.managedAppProviders.deletedAt), eq(schema.managedAppProviders.state, "running"),
-    ...(options.only ? [eq(schema.managedAppProviders.id, options.only)] : []),
   ));
   let changed = 0;
   for (const provider of providers) {
-    const ids = await readAppModels(provider);
-    if (!ids) continue;
-    const modelsHash = hash([...ids].sort());
-    if (modelsHash === provider.modelsHash) {
-      await db.update(schema.managedAppProviders).set({ modelsReadAt: new Date() }).where(eq(schema.managedAppProviders.id, provider.id));
-      continue;
-    }
-    const now = new Date();
-    // Only if the record is still the one read: a PUT meanwhile reads its own.
-    const updated = await db.update(schema.managedAppProviders).set({ modelIds: ids, modelsHash, modelsReadAt: now })
-      .where(and(eq(schema.managedAppProviders.id, provider.id), eq(schema.managedAppProviders.revision, provider.revision))).returning({ id: schema.managedAppProviders.id });
-    if (!updated.length) continue;
-    await db.update(schema.managedAppProviderPeople).set({ refreshModels: true, attempts: 0, nextAttemptAt: now, updatedAt: now })
-      .where(and(eq(schema.managedAppProviderPeople.providerId, provider.id), eq(schema.managedAppProviderPeople.wanted, true)));
-    changed++;
+    if (await refreshAppModels(provider)) changed++;
   }
-  if (changed) kickAppProviderQueue();
   return { read: providers.length, changed };
 }
 
 // ── What a person may do ─────────────────────────────────────
-
-/** The person's app providers by engine name, for their provider list. */
-export async function ownerAppProviders(owner: string) {
-  const rows = (await ownerRows(owner)).filter(wanted);
-  return new Map(rows.map(row => [row.provider.engineName, {
-    name: row.provider.name, icon: row.provider.icon, state: row.provider.state as "running" | "stopped", paused: row.person.paused,
-  }]));
-}
 
 /** Pause or resume one of the person's app providers; their engine takes it at once. False when it is not theirs. */
 export function pauseAppProvider(engine: EngineProcess, owner: string, engineName: string, paused: boolean): Promise<boolean> {
