@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import {
   exportJWK,
   generateKeyPair,
@@ -21,6 +21,10 @@ let privateKey: CryptoKey;
 let publicJwk: Awaited<ReturnType<typeof exportJWK>>;
 let activeKid = "managed-test-key";
 let jwksAvailable = true;
+let jwksCalls = 0;
+let slowKeyReads = 0;
+let stallKeyBody = false;
+let warmPlatformKeys: () => void;
 let jwksServer: ReturnType<typeof Bun.serve> | null = null;
 let management: any;
 let inference: any;
@@ -48,6 +52,7 @@ function assertSafeDatabase() {
 }
 
 type AssertionOptions = {
+  signingKey?: CryptoKey;
   aud?: string;
   iss?: string | null;
   sub?: string | null;
@@ -97,7 +102,7 @@ async function assertion(options: AssertionOptions = {}) {
     .setIssuedAt(options.iat ?? now)
     .setExpirationTime(options.exp ?? now + 120);
   if (options.nbf !== undefined) signer = signer.setNotBefore(options.nbf);
-  return signer.sign(privateKey);
+  return signer.sign(options.signingKey ?? privateKey);
 }
 
 async function request(
@@ -149,22 +154,41 @@ describe.skipIf(!enabled)("managed platform PostgreSQL lifecycle", () => {
     jwksServer = Bun.serve({
       hostname: "127.0.0.1",
       port: jwksPort,
-      fetch() {
+      async fetch() {
+        jwksCalls++;
+        if (slowKeyReads > 0) {
+          slowKeyReads--;
+          await Bun.sleep(6_000);
+        }
         if (!jwksAvailable) {
           return Response.json({ error: "unavailable" }, { status: 503 });
         }
-        return Response.json({
-          keys: [{ ...publicJwk, kid: activeKid, alg: "RS256", use: "sig" }],
-        });
+        const document = { keys: [{ ...publicJwk, kid: activeKid, alg: "RS256", use: "sig" }] };
+        if (stallKeyBody) {
+          let timer: ReturnType<typeof setTimeout>;
+          return new Response(new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(" "));
+              timer = setTimeout(() => {
+                controller.enqueue(new TextEncoder().encode(JSON.stringify(document)));
+                controller.close();
+              }, 6_000);
+            },
+            cancel() { clearTimeout(timer); },
+          }));
+        }
+        return Response.json(document);
       },
     });
 
-    const [{ ensureManagedIntegration }, appModule, registryModule] =
+    const [{ ensureManagedIntegration }, appModule, registryModule, auth] =
       await Promise.all([
         import("./managed-platform"),
         import("../app"),
         import("../providers/registry"),
+        import("../middleware/auth"),
       ]);
+    warmPlatformKeys = auth.warmPlatformKeys;
     await registryModule.registry.initialize();
     const integration = await ensureManagedIntegration();
     if (!integration) throw new Error("Managed integration was not created");
@@ -233,6 +257,101 @@ describe.skipIf(!enabled)("managed platform PostgreSQL lifecycle", () => {
     await db.execute(sql`truncate table users cascade`);
   });
 
+  test("the first slow key read is retried and the first assertion succeeds", async () => {
+    slowKeyReads = 1;
+    const before = jwksCalls;
+    warmPlatformKeys();
+    const response = await request("/api/platform/v1/capabilities");
+    expect(response.status).toBe(200);
+    expect(jwksCalls - before).toBe(2);
+  }, 15_000);
+
+  test("a warmed key set serves a first assertion without another key request", async () => {
+    await Bun.sleep(1_100);
+    const before = jwksCalls;
+    warmPlatformKeys();
+    // Join the warm-up after it has completed, within the fixture cache's one-second TTL.
+    for (let attempt = 0; jwksCalls === before && attempt < 100; attempt++) await Bun.sleep(5);
+    await Bun.sleep(25);
+    expect(jwksCalls).toBe(before + 1);
+    expect((await request("/api/platform/v1/capabilities")).status).toBe(200);
+    expect(jwksCalls).toBe(before + 1);
+  });
+
+  test("a rotation between warm-up and the first assertion refreshes the keys", async () => {
+    const next = await generateKeyPair("RS256");
+    await Bun.sleep(1_100);
+    const before = jwksCalls;
+    warmPlatformKeys();
+    for (let attempt = 0; jwksCalls === before && attempt < 100; attempt++) await Bun.sleep(5);
+    await Bun.sleep(25);
+    privateKey = next.privateKey;
+    publicJwk = await exportJWK(next.publicKey);
+    activeKid = "managed-test-warm-rotation";
+    expect((await request("/api/platform/v1/capabilities")).status).toBe(200);
+    expect(jwksCalls - before).toBe(2);
+  });
+
+  test("two key timeouts return a retryable 503, including a stalled response body", async () => {
+    await Bun.sleep(1_100);
+    slowKeyReads = 1;
+    stallKeyBody = true;
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    const before = jwksCalls;
+    try {
+      const response = await request("/api/platform/v1/capabilities", { headers: { "x-request-id": "keys-timeout" } });
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ error: { code: "platform_auth_unavailable", retryable: true } });
+      expect(jwksCalls - before).toBe(2);
+      expect(warn.mock.calls).toEqual([["[platform-auth] key_fetch_timeout requestId=keys-timeout"]]);
+    } finally {
+      stallKeyBody = false;
+      warn.mockRestore();
+    }
+  }, 15_000);
+
+  test("authentication refusals log one reason without assertion contents", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    const now = Math.floor(Date.now() / 1000);
+    const wrongKey = await generateKeyPair("RS256");
+    const check = async (reason: string, token: string, status = 401, path = "/api/platform/v1/capabilities") => {
+      warn.mockClear();
+      const response = await request(path, { headers: { "x-request-id": "test-request-id" } }, token);
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject({ error: {
+        code: status === 503 ? "platform_auth_unavailable" : "platform_auth_invalid", retryable: status === 503,
+      } });
+      expect(warn.mock.calls).toEqual([[`[platform-auth] ${reason} requestId=test-request-id`]]);
+    };
+    try {
+      await check("signature", await assertion({ signingKey: wrongKey.privateKey }));
+      await check("issuer_mismatch", await assertion({ iss: "https://wrong.test" }));
+      await check("subject_mismatch", await assertion({ sub: "other-subject" }));
+      await check("audience_mismatch", await assertion({ aud: "other-audience" }));
+      await check("expired", await assertion({ iat: now - 120, exp: now - 60 }));
+
+      await db.update(schema.platformIntegrations).set({ state: "disabled" })
+        .where(eq(schema.platformIntegrations.externalServerId, integrationId));
+      try { await check("integration_inactive", await assertion()); }
+      finally {
+        await db.update(schema.platformIntegrations).set({ state: "active" })
+          .where(eq(schema.platformIntegrations.externalServerId, integrationId));
+      }
+
+      const actor = { sub: "inactive-auth-test-actor", iss: issuer, name: "Inactive person" };
+      const actorToken = await assertion({ actor, ownerScope: "actor", admin: false });
+      const actorPath = "/api/groups";
+      expect((await request(actorPath, {}, actorToken)).status).toBe(200);
+      await db.update(schema.users).set({ state: "disabled" }).where(eq(schema.users.externalSubject, actor.sub));
+      await check("actor_inactive", actorToken, 401, actorPath);
+
+      const dbToken = await assertion();
+      await db.execute(sql`alter table platform_integrations rename to auth_test_integrations`);
+      try { await check("database_error", dbToken, 503); }
+      finally { await db.execute(sql`alter table auth_test_integrations rename to platform_integrations`); }
+    } finally { warn.mockRestore(); }
+  }, 10_000);
+
   test("isolates listeners and reports safe capabilities", async () => {
     expect((await inference.request("http://inference.test/api/groups")).status).toBe(404);
     expect((await management.request("http://management.test/v1/models")).status).toBe(404);
@@ -298,9 +417,17 @@ describe.skipIf(!enabled)("managed platform PostgreSQL lifecycle", () => {
     activeKid = "managed-test-key-unavailable";
     jwksAvailable = false;
     await Bun.sleep(1100);
-    expect((await request("/api/platform/v1/capabilities")).status).toBe(401);
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const response = await request("/api/platform/v1/capabilities", { headers: { "x-request-id": "keys-outage" } });
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ error: { code: "platform_auth_unavailable", retryable: true } });
+      expect(warn.mock.calls).toEqual([["[platform-auth] key_fetch_failed requestId=keys-outage"]]);
+    } finally {
+      warn.mockRestore();
+      jwksAvailable = true;
+    }
 
-    jwksAvailable = true;
     await Bun.sleep(1100);
     expect((await request("/api/platform/v1/capabilities")).status).toBe(200);
   });
@@ -1370,7 +1497,7 @@ describe.skipIf(!enabled)("managed platform PostgreSQL lifecycle", () => {
       body: record({ base_url: "http://10.20.0.5:11434/v1", key: "sk-managed-app-key" }) });
     expect(created.status).toBe(201);
     const view = await created.json() as any;
-    expect(view).toMatchObject({ id: "market:ollama", engineName: "app-ollama", name: "Ollama", state: "running",
+    expect(view).toMatchObject({ id: "market:ollama", engineName: "app-ollama", name: "Ollama", state: "running", icon: "/market/icons/ollama.png",
       provider: { api: "openai-chat", base_url: "http://10.20.0.5:11434/v1", hasKey: true } });
     expect(view.people.map((person: any) => person.sub)).toEqual(["app-person-a", "app-person-b"]);
     expect(JSON.stringify(view)).not.toContain("sk-managed-app-key");
@@ -1379,6 +1506,11 @@ describe.skipIf(!enabled)("managed platform PostgreSQL lifecycle", () => {
     const listed = await (await request("/api/platform/v1/app-providers")).json() as any;
     expect(listed.providers.map((provider: any) => provider.id)).toContain("market:ollama");
     expect(JSON.stringify(listed)).not.toContain("sk-managed-app-key");
+    const { icon: _icon, ...withoutIcon } = JSON.parse(record({ base_url: "http://10.20.0.5:11434/v1" }));
+    expect((await request("/api/platform/v1/app-providers/market:ollama", {
+      method: "PUT", body: JSON.stringify(withoutIcon),
+    })).status).toBe(200);
+    expect(await (await request("/api/platform/v1/app-providers/market:ollama")).json()).toMatchObject({ icon: null });
     const audit = await db.select().from(schema.managementAudit).where(eq(schema.managementAudit.targetId, "market:ollama"));
     expect(audit.length).toBeGreaterThan(0);
     expect(JSON.stringify(audit)).not.toContain("sk-managed-app-key");

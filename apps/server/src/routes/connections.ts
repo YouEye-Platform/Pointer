@@ -13,7 +13,8 @@ import { customEndpoint, offered } from "@pointer/contracts/offered-providers";
 import {
   APP_PROVIDER_PREFIX, formatProviderFile, fromEngineProvider, parseProviderFile, toEngineProvider, type EngineProviderRow,
 } from "@pointer/contracts/provider-file";
-import { ownerAppProviders, pauseAppProvider } from "../services/app-providers";
+import { pauseAppProvider } from "../services/app-providers";
+import { ownerAppProviders } from "../services/app-provider-display";
 
 const APP_PROTECTED = "This provider comes from an app in the Market: remove the app in the Market to remove it";
 

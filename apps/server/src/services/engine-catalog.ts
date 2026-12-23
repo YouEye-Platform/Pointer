@@ -51,8 +51,20 @@ async function referenceOutputModalities(): Promise<(id: string) => string[] | u
 const identity = (prefix: string, ...parts: string[]) =>
   prefix + createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32);
 
+const ownerSyncs = new Map<string, Promise<unknown>>();
+
 /** Project non-secret engine inventory into Pointer's catalog and account scopes. */
-export async function syncEngineCatalog(owner: string, includeReference = true) {
+export function syncEngineCatalog(owner: string, includeReference = true) {
+  // Keep discovery and its publication in order for this owner. An older sync must not overwrite a newer snapshot.
+  const previous = ownerSyncs.get(owner);
+  const sync = (previous ? previous.catch(() => undefined) : Promise.resolve())
+    .then(() => syncOwnerInventory(owner, includeReference))
+    .finally(() => { if (ownerSyncs.get(owner) === sync) ownerSyncs.delete(owner); });
+  ownerSyncs.set(owner, sync);
+  return sync;
+}
+
+async function syncOwnerInventory(owner: string, includeReference: boolean) {
   // Hold one engine lease while gathering both projections, including response
   // consumption. Invalid or failed discovery never erases the previous inventory.
   const inventory = await enginePool.run(owner, initialEngineConfig, async engine => {

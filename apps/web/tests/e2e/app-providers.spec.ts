@@ -57,6 +57,7 @@ test("an app's provider is listed with its app, can be paused but not edited or 
   await ollama.getByRole("link").click();
   await expect(page).toHaveURL(/\/providers\/app-ollama$/);
   await expect(page.getByRole("heading", { name: "Ollama", level: 1 })).toBeVisible();
+  await expect(page.locator('[data-icon-kind="app"] img')).toHaveAttribute("src", "/fixture-icons/ollama.png");
   await expect(page.getByText("Remove the app in the Market to remove it.")).toBeVisible();
   await expect(page.getByText("qwen3:0.6b").first()).toBeVisible();
   for (const absent of [/Add another key/, /API key/, /Advanced/, /Save as a file/, /Remove/])
@@ -69,6 +70,7 @@ test("an app's provider is listed with its app, can be paused but not edited or 
   // Stopped: said so, and its models are not offered.
   await page.goto("/providers/app-localai");
   await expect(page.getByText("The app is stopped").first()).toBeVisible();
+  await expect(page.getByRole("main").locator('[data-icon-kind="generic"]')).toHaveCount(1);
   await expect(page.getByText("Its models are unavailable until the app runs again.")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Models" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Pause provider" })).toBeVisible();

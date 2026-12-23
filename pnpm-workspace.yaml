@@ -24,7 +24,3 @@ overrides:
 # build script it is not told about.
 allowBuilds:
   bun: false
-# pnpm holds back a release younger than a day; an exact version reviewed before then is listed here. It has no
-# effect once the release is a day old, and a later dependency round may drop it.
-minimumReleaseAgeExclude:
-  - "@bitkyc08/opencodex@2.100.22"

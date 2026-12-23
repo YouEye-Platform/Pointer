@@ -1,10 +1,12 @@
 import { Hono } from "hono";
-import { and, eq, isNotNull, or } from "drizzle-orm";
+import { and, eq, isNotNull, notExists, or } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { z } from "zod";
 import { db, schema } from "../db";
 import { hashApiKey } from "../middleware/api-key";
 import { authMiddleware, type AuthUser } from "../middleware/auth";
+import { prepareAppProviderModels } from "../services/app-providers";
+import { syncEngineCatalog } from "../services/engine-catalog";
 import { invalidateModelResolutionCache } from "../services/model-resolution";
 import { registerTestKey, unregisterTestKey } from "../services/internal-test-keys";
 import { drainUsageWrites } from "../services/usage-telemetry";
@@ -26,8 +28,35 @@ const requestSchema = z.object({
   maxTokens: z.number().int().min(1).max(4096).default(256),
 });
 
+const inventoryRepairs = new Map<string, Promise<unknown>>();
+const INVENTORY_RETRY_MS = 30_000;
+
+async function repairMissingModelInventory(owner: string) {
+  const missing = await db.select({ id: schema.providerAccounts.id }).from(schema.providerAccounts).where(and(
+    eq(schema.providerAccounts.userId, owner),
+    eq(schema.providerAccounts.status, "active"),
+    isNotNull(schema.providerAccounts.engineProvider),
+    notExists(db.select({ id: schema.providerAccountModels.id }).from(schema.providerAccountModels)
+      .where(eq(schema.providerAccountModels.providerAccountId, schema.providerAccounts.id))),
+  )).orderBy(schema.providerAccounts.id);
+  if (!missing.length) return;
+
+  const key = JSON.stringify([owner, ...missing.map(account => account.id)]);
+  let repair = inventoryRepairs.get(key);
+  if (!repair) {
+    // An active connection can legitimately have no models. Wait briefly before probing an empty inventory again.
+    repair = syncEngineCatalog(owner, false)
+      .catch(() => console.warn("[test-model] Connected model discovery could not finish"))
+      .finally(() => setTimeout(() => inventoryRepairs.delete(key), INVENTORY_RETRY_MS).unref());
+    inventoryRepairs.set(key, repair);
+  }
+  await repair;
+}
+
 app.get("/targets", async (c) => {
   const user = c.get("user");
+  if (user.mode === "managed") await prepareAppProviderModels(user.ownerUserId);
+  await repairMissingModelInventory(user.ownerUserId);
   const rows = await db.select({
     providerId: schema.providers.id,
     providerName: schema.providers.name,
@@ -47,13 +76,13 @@ app.get("/targets", async (c) => {
     .innerJoin(schema.providers, eq(schema.providerModels.providerId, schema.providers.id))
     .leftJoin(schema.modelCatalog, eq(schema.providerModels.canonicalModelId, schema.modelCatalog.modelId))
     .where(and(
-      eq(schema.providerAccounts.userId, user.id),
+      eq(schema.providerAccounts.userId, user.ownerUserId),
       eq(schema.providerAccounts.status, "active"),
       or(isNotNull(schema.providerKeys.id), isNotNull(schema.providerAccounts.engineProvider)),
       eq(schema.providers.status, "active")
     ));
 
-  const catalog = await loadCatalog(user.id);
+  const catalog = await loadCatalog(user.ownerUserId);
   const orderedCatalog = catalog?.items.slice().sort(compareRecommended) ?? [];
   const targetResult = buildTestModelTargets(rows, orderedCatalog.map((item) => item.id));
   const catalogById = new Map(orderedCatalog.map((item) => [item.id, item]));

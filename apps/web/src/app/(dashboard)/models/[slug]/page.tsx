@@ -11,6 +11,7 @@ import { api } from "@/lib/api";
 import { benchmarkScore, type CatalogDetailResponse } from "@/lib/catalog";
 import type { StatsResponse } from "@/lib/stats";
 import { Confidence, EmptyState, Icon, PageHeader, Section, Stat, Stats, StateWord } from "@/components/ui";
+import { useAppProviderIcons } from "@/lib/app-provider-icons";
 import { useProviderLabel } from "@/lib/provider-names";
 
 const CAPABILITY_NAMES: Record<string, string> = { tools: "Tools", vision: "Vision", reasoning: "Reasoning", streaming: "Streaming" };
@@ -23,6 +24,7 @@ export default function ModelDetailPage() {
 
   const params = useParams<{ slug: string }>();
   const [model, setModel] = useState<CatalogDetailResponse | null>(null);
+  const icons = useAppProviderIcons(model);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [stats, setStats] = useState<StatsResponse | null>(null);
@@ -91,7 +93,7 @@ export default function ModelDetailPage() {
         <Section title={translateInterface("Providers and pricing")} description={translateInterface("Where this model can run, and the listed price per million tokens.")}>
           {model.providers.length === 0 ? <p className="help">{translateInterface("No provider currently lists this benchmark-only model.")}</p> : <ul className="list">{model.providers.map((provider) => (
             <li key={`${provider.providerId}:${provider.rawModelId}`} className={`list-row wide ${provider.available ? "" : "off"}`}>
-              <span className="row-lead"><IconAvatar iconKey={provider.providerIconKey} name={providerLabel(provider.providerName)} /></span>
+              <span className="row-lead"><IconAvatar iconKey={provider.providerIconKey} src={icons.get(provider.providerId)} name={providerLabel(provider.providerName)} /></span>
               <span className="row-main"><Link href={`/providers/${encodeURIComponent(provider.providerName)}`}><strong>{providerLabel(provider.providerName)}</strong></Link><code className="row-sub">{provider.rawModelId}</code></span>
               <span className="row-meta">{translateInterface("{input} in, {output} out", {input: format.price(provider.pricing.input), output: format.price(provider.pricing.output)})}</span>
               <span className="row-end">{provider.available ? <StateWord tone="success">{translateInterface("Available")}</StateWord> : <StateWord>{translateInterface("Provider not added")}</StateWord>}</span>

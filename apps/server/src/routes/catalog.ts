@@ -4,6 +4,7 @@ import { db, schema } from "../db";
 import { authMiddleware, type AuthUser } from "../middleware/auth";
 import { planCompatibilityRedirects } from "../services/catalog-reconciliation-core";
 import { benchmarkDescriptor, benchmarkRegistry } from "../services/benchmark-registry";
+import { ownerAppProviderIcons } from "../services/app-provider-display";
 import { resolveModelIconKey, resolveProviderIconKey } from "../services/brand-icons";
 import { sourceTtlMs } from "../services/sources/config";
 import { projectCatalogAvailability } from "../services/catalog-availability";
@@ -369,6 +370,12 @@ app.get("/", async (c) => {
     total: items.length,
     facets,
   });
+});
+
+/** Keep the strict v1 catalog and group payloads independent of the viewer's app artwork. */
+app.get("/provider-icons", async (c) => {
+  const icons = await ownerAppProviderIcons(c.get("user").id);
+  return c.json({ icons: Object.fromEntries(icons) }, 200, { "cache-control": "private, no-store" });
 });
 
 app.get("/detail", async (c) => {

@@ -9,7 +9,7 @@ export type Preset = { id: string; label: string; adapter: string; baseUrl: stri
   /** The app a provider comes from (an app provider): it goes with the app. */
   app?: AppOfProvider };
 /** A provider an app in the Market brings: the app's name and icon, whether it runs, whether the person paused it. */
-export type AppOfProvider = { name: string; icon?: string; state: "running" | "stopped"; paused: boolean };
+export type AppOfProvider = { name: string; icon?: string | null; state: "running" | "stopped"; paused: boolean };
 type Provider = { name: string; adapter: string; baseUrl: string; hasApiKey: boolean; hasHeaders?: boolean; authMode?: string; disabled: boolean;
   connection?: { setup: boolean; label: string };
   /** An endpoint the owner added and named (Custom, or from a provider file): it can be saved as a file. */

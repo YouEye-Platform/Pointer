@@ -5,10 +5,11 @@ import { createStandaloneApp } from "../app";
 import { db, schema } from "../db";
 import type { ManagementPrincipal } from "../middleware/auth";
 import {
-  deleteAppProvider, processAppProviderOwner, putAppProvider, resyncAppProviderModels, runAppProviderQueue, type AppProviderRunner,
+  deleteAppProvider, processAppProviderOwner, putAppProvider, resyncAppProviderModels, runAppProviderQueue, startAppProviderJobs, appProviderQueueIdle, type AppProviderRunner,
   type PutAppProviderBody,
 } from "./app-providers";
 import { enginePool, initialEngineConfig } from "./engine";
+import { catalogApiProviderSchema, catalogItemSchema } from "./catalog-contracts";
 import { syncEngineCatalog } from "./engine-catalog";
 import { drainUsageWrites } from "./usage-telemetry";
 import { parseProviderFile, replacingProviderBody, toEngineProvider } from "@pointer/contracts/provider-file";
@@ -90,10 +91,10 @@ async function usableModels(owner: string, engineName: string) {
 }
 
 /** The standalone app as `owner` (a YouEye ID person has no local sign-in). */
-function appAs(owner: string) {
+function appAs(owner: string, mode: ManagementPrincipal["mode"] = "local") {
   const outer = new Hono<{ Variables: { user: ManagementPrincipal } }>();
   outer.use("*", async (c, next) => {
-    c.set("user", { ownerUserId: owner, id: owner, email: null, name: "Fixture person", mode: "local", role: "user", permissions: ["*"], requestId: "" } as ManagementPrincipal);
+    c.set("user", { ownerUserId: owner, id: owner, email: null, name: "Fixture person", mode, role: "user", permissions: ["*"], requestId: "" } as ManagementPrincipal);
     await next();
   });
   outer.route("/", createStandaloneApp());
@@ -149,6 +150,45 @@ const body = (url: string, people: string[], extra: Partial<PutAppProviderBody> 
   name: "Ollama", icon: "/market/icons/ollama.png", state: "running", people: people.map(sub => ({ sub })), provider: { base_url: url, ...provider }, ...extra,
 });
 
+check("Test model discovers a new or updated app for a person who has never opened Models", async () => {
+  const sub = `test-model-${crypto.randomUUID()}`;
+  const first = fakeApp({ models: ["first-model"] });
+  const updated = fakeApp({ models: ["updated-model"] });
+  const externalId = "market:target-fixture";
+  const rawModels = async (owner: string) => {
+    const response = await appAs(owner, "managed")("/api/test-model/targets");
+    expect(response.status).toBe(200);
+    const result = await response.json() as { models: Array<{ providers: Array<{ rawModelId: string }> }> };
+    return result.models.flatMap(model => model.providers.map(provider => provider.rawModelId));
+  };
+  await putAppProvider(principal, externalId, body(first.url, [sub]));
+  const owner = (await userOf(sub))!.id;
+  expect(await rawModels(owner)).toEqual(["first-model"]);
+
+  await putAppProvider(principal, externalId, body(updated.url, [sub]));
+  expect(await rawModels(owner)).toEqual(["updated-model"]);
+
+  const [account] = await db.select({ id: schema.providerAccounts.id }).from(schema.providerAccounts)
+    .where(and(eq(schema.providerAccounts.userId, owner), eq(schema.providerAccounts.engineProvider, "app-target-fixture")));
+  await db.delete(schema.providerAccountModels).where(eq(schema.providerAccountModels.providerAccountId, account!.id));
+  expect(await rawModels(owner)).toEqual(["updated-model"]);
+
+  // A restart or update can keep the address and key. The PUT starts a fresh read, which targets joins.
+  const stopJobs = startAppProviderJobs();
+  try {
+    await appProviderQueueIdle();
+    updated.state.models = ["same-address-model"];
+    await putAppProvider(principal, externalId, body(updated.url, [sub]));
+    expect(await rawModels(owner)).toEqual(["same-address-model"]);
+  } finally {
+    stopJobs();
+    await appProviderQueueIdle();
+  }
+
+  await deleteAppProvider(principal, externalId);
+  expect(await rawModels(owner)).toEqual([]);
+}, 60_000);
+
 check("an app's provider reaches everyone it admits, follows the app, and keeps its key to itself", async () => {
   const stamp = Date.now();
   const [ana, ben] = [`ana-${stamp}`, `ben-${stamp}`];
@@ -169,8 +209,41 @@ check("an app's provider reaches everyone it admits, follows the app, and keeps 
     expect(row?.disabled).toBeFalsy();
     expect(await usableModels(user.id, "app-ollama")).toEqual(["qwen3:0.6b"]);
   }
-  const catalog = await (await appAs(anaUser!.id)("/api/catalog?availability=available&pageSize=100")).json() as { items: Array<{ id: string }> };
-  expect(catalog.items.length).toBeGreaterThan(0);
+  const asAna = appAs(anaUser!.id);
+  const catalogResponse = await asAna("/api/catalog?availability=available&pageSize=100");
+  expect(catalogResponse.status).toBe(200);
+  const catalog = await catalogResponse.json() as { items: unknown[] };
+  const items = catalog.items.map(item => catalogItemSchema.parse(item));
+  const model = items.find(item => item.providers.some(provider => provider.providerName === "app-ollama" && provider.available));
+  expect(model).toBeDefined();
+  const providerId = model!.providers.find(provider => provider.providerName === "app-ollama" && provider.available)!.providerId;
+  const detailResponse = await asAna(`/api/catalog/detail?slug=${encodeURIComponent(model!.slug)}`);
+  expect(detailResponse.status).toBe(200);
+  const detail = await detailResponse.json() as { providers: unknown[] };
+  expect(detail.providers.map(provider => catalogApiProviderSchema.parse(provider))).toEqual(model!.providers);
+
+  const providerIcons = async (owner: string) => {
+    const response = await appAs(owner)("/api/catalog/provider-icons");
+    expect(response.status).toBe(200);
+    return (await response.json() as { icons: Record<string, string> }).icons;
+  };
+  expect(await providerIcons(anaUser!.id)).toEqual({ [providerId]: "/market/icons/ollama.png" });
+  expect(await providerIcons(benUser!.id)).not.toHaveProperty(providerId);
+
+  const connections = async () => {
+    const response = await appAs(anaUser!.id)("/api/connections/providers");
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  expect(await connections()).toContainEqual(expect.objectContaining({ name: "app-ollama",
+    app: expect.objectContaining({ icon: "/market/icons/ollama.png" }) }));
+  const { icon: _icon, ...withoutIcon } = body(ollama.url, [ana, ben]);
+  await putAppProvider(principal, "market:ollama", withoutIcon);
+  expect(await connections()).toContainEqual(expect.objectContaining({ name: "app-ollama",
+    app: expect.objectContaining({ icon: null }) }));
+  expect(await providerIcons(anaUser!.id)).toEqual({});
+  await putAppProvider(principal, "market:ollama", body(ollama.url, [ana, ben]));
+  await drain(runner);
 
   // The same PUT again: nothing to do, no engine reached.
   runs.length = 0;
@@ -505,7 +578,9 @@ providers:
   if (!withHeaders.ok) throw new Error(JSON.stringify(withHeaders.problems));
   expect(withHeaders.file.providers[0]!.headers).toEqual({ "X-Team": "garden" });
   expect(withHeaders.file.providers[0]!.key).toBeUndefined();
-  expect((await as("/api/connections/providers?name=custom-gateway", "DELETE")).status).toBe(200);
+  const removed = await as("/api/connections/providers?name=custom-gateway", "DELETE");
+  expect(removed.status).toBe(200);
+  await removed.text();
 
   // Replace from a file without a key: the saved key stays, and its headers (a file saved without its key has none);
   // the address and models come from the file.
