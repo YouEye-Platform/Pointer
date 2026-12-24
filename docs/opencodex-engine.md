@@ -306,8 +306,8 @@ invoke Pointer's former provider authentication/discovery handlers.
 
 ## Packaging and updates
 
-The dependency is pinned to published OpenCodex 2.100.29 (registry git head
-`1a216681c443bbfef0536810d99b72aa6660d9e2`). No upstream source files are patched.
+The dependency is pinned to published OpenCodex 2.100.30 (registry git head
+`42c725fd52696ad5cd969e19bea84d91c5dd3556`). No upstream source files are patched.
 Both build paths must retain the engine package, its worker entrypoint and all
 upstream runtime assets. The headless artifact carries Bun 1.5.0.
 
@@ -335,8 +335,9 @@ provider is answered.
 State written by 2.100.19 is read the same way by 2.100.17, state written by
 2.100.21 the same way by 2.100.19, state written by 2.100.22 the same way by
 2.100.21, state written by 2.100.25 the same way by 2.100.22, state written
-by 2.100.28 the same way by 2.100.25 and by 2.100.22, and state written by
-2.100.29 the same way by 2.100.28 and by 2.100.22.
+by 2.100.28 the same way by 2.100.25 and by 2.100.22, state written by
+2.100.29 the same way by 2.100.28 and by 2.100.22, and state written by
+2.100.30 the same way by 2.100.29, by 2.100.28 and by 2.100.22.
 
 2.100.17 keeps every management route and the configuration Pointer writes;
 its new settings are optional (more compaction instructions, denied models, a
@@ -428,6 +429,48 @@ retried is remembered for the blobs it named, never for the whole identity), a
 Responses replay that no longer edits the caller's input items, blank
 `metadata.user_id` and `thread-id` values that are now ignored, and adapters
 Pointer does not offer (Kiro, the Antigravity and Mistral Vibe agents).
+
+In 2.100.30 the management routes Pointer forwards take the same requests, no
+worker export changes, and there is no new provider, preset or sign-in. The only
+dependency change is the engine's own `bun` package (1.5.0, the version Pointer
+already runs it with; the worker uses Pointer's Bun either way). It moves no
+stored state: the account store gains optional fields for the Claude sign-in
+only (an account order, and which choice was made by hand), and the one new
+setting value is a rotation strategy for the ChatGPT account pool. Pointer
+offers neither sign-in.
+
+Usage counts more: a successful image answer that names its tokens is now
+recorded (answers above the engine's log inspection limit are not), so image
+jobs can add tokens and an estimated price to a provider's last 7 days. Totals
+include answers that gave only a total, and a request without a known total no
+longer counts as measured. Usage rows add how many attempts had a known token
+count and the tokens of those attempts.
+
+A provider header whose whole value is `$NAME` or `${NAME}` is now read from the
+engine's environment, as an API key written that way already was; 2.100.29 sent
+it as written. When that name is not set, the header is left out. The managed
+engine's environment holds no provider key and nothing of the server's: only
+paths, the switches above and the two tokens of that engine process, which
+change at every start and are accepted only on its loopback port. Any other
+value, `a$b` included, is sent as written. A configured header now also replaces
+one the engine sets itself when only the capitals differ, and on Azure OpenAI a
+configured `api-key` header wins over the saved key. The native Ollama adapter
+sends no such `$NAME` header to a local server, and refuses a request that would
+send one over plain HTTP to another machine.
+
+For offered providers: request bodies go out as bytes, because Bun could reset a
+text upload before the answer began. The model list of a Kimi coding key belongs
+to that key, so another key reads its own list. In a model group, OpenRouter's
+refusal of one request that could cost more than the remaining credits no longer
+rests every OpenRouter target of the group, and a relay's bare
+`{"type":"keepalive"}` event no longer counts as output, so the group can still
+move on. `/v1/responses/compact` answers a context overflow error when a
+provider refuses the reasoning in a conversation and nothing readable is left
+once it is taken out, instead of a summary of nothing, and its requests to
+OpenAI's own API now carry the headers configured on that connection. The rest
+changes the ChatGPT and Claude account pools, the image, search and memory
+helpers, the command line, Remote Link, Windows, and adapters Pointer does not
+offer.
 
 Changes adopted with 2.100.12:
 

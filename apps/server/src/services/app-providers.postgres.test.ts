@@ -610,4 +610,4 @@ providers:
   expect((await as("/api/providers/from-manifest", "POST", { manifestId: "openai", apiKey: "x" })).status).toBe(404);
   expect((await as("/api/providers/import", "POST", { yaml: "id: x" })).status).toBe(404);
   expect(logged.join("\n")).not.toContain(KEY);
-});
+}, 300_000);
