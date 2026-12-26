@@ -34,7 +34,7 @@ offered. The list, and how to add a provider to it, is in
 
 ## Quick start
 
-Requirements: Node.js 26.15.1, pnpm 12.30.1, Bun 1.5.0 and PostgreSQL 17.
+Requirements: Node.js 26.15.1, pnpm 12.31.0, Bun 1.5.0 and PostgreSQL 17.
 
 ```bash
 pnpm install

@@ -135,7 +135,26 @@ their other app providers still go ahead.
   `GET <base_url>/models` once (no engine) and keeps the sorted ids' hash; when
   the list changed, each person's engine refreshes that provider's models and
   their catalog is synced, so a model pulled in Ollama after it started appears
-  on its own. A read that fails removes nothing.
+  on its own. A read that fails removes nothing. When the app answers with
+  models and a person has none of them, their engine is asked to refresh also
+  when the list is the one Pointer knows. An engine that read the app and still
+  offers nothing is not asked again until the list changes, the app starts again
+  or Pointer restarts.
+- **A refresh that failed is not done.** The engine answers a refresh with 200
+  and `discovery.status: failed` when the app did not answer it (also for 30 s
+  after a failure). Only `ok` (or `applicable: false`: the record names its own
+  models) ends the wait. Anything else is tried again after 30 s, doubling as
+  above and counted from the failed read, without writing the provider again.
+  When the app answers again after a read that failed, a waiting refresh runs as
+  soon as the engine asks again: at once, or when its 30 s are over.
+- **An app that is starting.** After a `PUT` with `running`, at Pointer's start
+  and after a catalog sync that found no models for a running app, Pointer reads
+  the app's list after 2, 5, 10, 20 and 30 s, then every 30 s, until it answers
+  or 10 minutes are over; the 5-minute round goes on from there. There is one
+  such series per app; it ends when the app is stopped, removed or its record
+  changes. The people of an app that was stopped and starts again are put right
+  when it first answers, after 30 s at the latest: an engine told sooner would
+  ask the app too early and then wait 30 s.
 - **A person with no working provider.** When a person is first given an app
   provider and nothing else in their YouEye AI is usable, the app's first chat
   model (in the app's order, embedding models skipped) is put first in their
@@ -145,7 +164,8 @@ their other app providers still go ahead.
   gets no pick. An empty `secondary` or `utility` slot of any group answers with
   the `default` model, so a one-model group serves apps that ask for `utility`.
 - **A stopped app** keeps its people; its provider is disabled and its models
-  unavailable until it runs again.
+  unavailable until it runs again. Once the app answers after its start, its
+  models are back by themselves, as a rule within half a minute.
 
 ## Request boundary
 
@@ -306,8 +326,8 @@ invoke Pointer's former provider authentication/discovery handlers.
 
 ## Packaging and updates
 
-The dependency is pinned to published OpenCodex 2.100.30 (registry git head
-`42c725fd52696ad5cd969e19bea84d91c5dd3556`). No upstream source files are patched.
+The dependency is pinned to published OpenCodex 2.100.35 (registry git head
+`c07e59a229034263f0c8bbdf76b3b303c4020761`). No upstream source files are patched.
 Both build paths must retain the engine package, its worker entrypoint and all
 upstream runtime assets. The headless artifact carries Bun 1.5.0.
 
@@ -336,8 +356,10 @@ State written by 2.100.19 is read the same way by 2.100.17, state written by
 2.100.21 the same way by 2.100.19, state written by 2.100.22 the same way by
 2.100.21, state written by 2.100.25 the same way by 2.100.22, state written
 by 2.100.28 the same way by 2.100.25 and by 2.100.22, state written by
-2.100.29 the same way by 2.100.28 and by 2.100.22, and state written by
-2.100.30 the same way by 2.100.29, by 2.100.28 and by 2.100.22.
+2.100.29 the same way by 2.100.28 and by 2.100.22, state written by
+2.100.30 the same way by 2.100.29, by 2.100.28 and by 2.100.22, and state
+written by 2.100.35 the same way by 2.100.30 and by 2.100.22, a signed-in
+account and the usage totals included.
 
 2.100.17 keeps every management route and the configuration Pointer writes;
 its new settings are optional (more compaction instructions, denied models, a
@@ -471,6 +493,64 @@ OpenAI's own API now carry the headers configured on that connection. The rest
 changes the ChatGPT and Claude account pools, the image, search and memory
 helpers, the command line, Remote Link, Windows, and adapters Pointer does not
 offer.
+
+From 2.100.31 to 2.100.35 no worker export, dependency or offered provider id
+changes. Five providers are new (Atlara, CometAPI, NodeHelix, NotHoly and SubQ);
+none is on Pointer's list, so they stay hidden. The preset of `opendesign-go` is
+now called OpenDesign Router. The links to a provider's key page carry referral
+codes for OpenDesign and RunAPI; the Providers screen removes those before it
+shows the link.
+
+A request that forces a tool (`tool_choice` naming a tool, `any` or `required`)
+on a Claude model that does not take one is now answered with a 400 that says
+so, when the provider speaks Anthropic's own protocol; a Claude model behind an
+OpenAI-style relay is not checked. Those models are Opus and Sonnet from 5.5 and
+Fable from 5.1. 2.100.30 sent `auto` instead without telling the caller, and sent
+the forced choice on for Opus after 5.5. Pointer leaves the engine's advice to
+change an engine setting out of that answer. In a group that also has a member
+that can keep the forced choice, the engine skips the Claude member instead: the
+next such member answers the request, and its provider bills it. 2.100.30 sent it
+to Claude. The engine still sends `auto` to Claude, in a group too, for
+OpenCode 1, which forces a tool on every structured step and does not try again
+after a refusal. It knows that client by its `User-Agent`, so Pointer passes on
+the bare value `opencode/1` when the caller is OpenCode 1, and no other
+`User-Agent`. The engine sends that value on to providers it reaches over the
+Responses protocol, such as OpenAI's API.
+
+At its first start the engine updates what an earlier release had filled in by
+itself in the saved configuration. A value a person picked that is exactly the
+earlier shipped one looks the same to it and moves too:
+
+- The shipped model lists of saved OrcaRouter, AI/ML API, BizRouter, Google,
+  Meta and MiniMax providers gain the newer models, with their context and input
+  details.
+- `gemini-4-argon` becomes `gemini-4-carbon` in a saved Google provider, because
+  Google deprecated it and already answers its requests with Carbon. A Pointer
+  group keeps the name it was saved with; if Google's own list no longer has
+  Argon, that entry is unavailable until Carbon is picked.
+- A default model that is still the earlier shipped one moves once: the OpenAI
+  API, OrcaRouter, AI/ML API, BizRouter and TokenLab to GPT-6.2 Sol. The helper
+  model for web search and image reading moves once from GPT-5.6 Luna to GPT-6
+  Luna.
+- Reasoning levels an earlier release had listed wrongly for a model are
+  corrected.
+- `providerDefaultModelsVersion` and `helperModelDefaultsVersion` record that the
+  one-time moves were done, so a later choice stays.
+
+Once a day the engine also removes a request-history index in an older format,
+or one not read for a month, when the usage log still covers what it holds.
+
+The management routes Pointer forwards take the same requests, with stricter
+checks: a body that is not a JSON object is refused, and so is a new provider
+whose default reasoning level is missing from its own list. `GET /api/logs` also
+lists answers still being delivered. A request body with more than a million
+objects and arrays is refused, and very large bodies share a limit; over it the
+engine answers 503 with `Retry-After`. Messages requests to OpenAI's API ask for
+at least 16 output tokens, the smallest number it takes. The new background
+refresh of model lists stays off with `catalogAutoRefresh`, and compressing the
+usage log is a setting Pointer leaves off. The rest changes the ChatGPT and
+Claude account pools, the command line, Remote Link, Windows, and adapters
+Pointer does not offer.
 
 Changes adopted with 2.100.12:
 

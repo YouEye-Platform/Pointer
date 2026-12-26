@@ -228,6 +228,9 @@ export class EngineProcess {
       const identity = supplied.get(name);
       if (identity && /^ptr_session_[A-Za-z0-9_-]{43}$/.test(identity)) headers.set(name, identity);
     }
+    // The one client the engine treats differently; no other User-Agent reaches it. On its Responses adapter the
+    // engine sends this value on to the provider, so it stays this bare name.
+    if (!management && supplied.get("user-agent") === "opencode/1") headers.set("user-agent", "opencode/1");
     if (management) headers.set("authorization", `Bearer ${this.adminToken}`);
     else headers.set("x-opencodex-api-key", this.admissionToken);
     return fetch(this.address + path, { ...init, headers, redirect: "error" });

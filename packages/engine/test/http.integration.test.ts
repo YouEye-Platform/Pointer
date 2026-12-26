@@ -369,6 +369,53 @@ describe("pinned OpenCodex HTTP engine", () => {
     expect(requests.at(-1)?.body.messages.some((row: any) => row.role === "tool" && row.tool_call_id === call.id)).toBe(true);
   }, 60000);
 
+  test("a forced tool on a Claude model that takes none is refused with a clear answer, and becomes auto for OpenCode 1", async () => {
+    const sent: any[] = [];
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+      if (req.method !== "POST") return Response.json({ data: [{ id: "claude-opus-5-6", type: "model" }] });
+      sent.push(await req.json());
+      const events = [
+        { type: "message_start", message: { id: "msg_fixture", type: "message", role: "assistant", model: "claude-opus-5-6", content: [], stop_reason: null, usage: { input_tokens: 3, output_tokens: 0 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_fixture", name: "answer", input: {} } },
+        { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"text":"yes"}' } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 2 } },
+        { type: "message_stop" },
+      ];
+      return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
+        { headers: { "content-type": "text/event-stream" } });
+    } });
+    servers.push(server);
+    const root = await mkdtemp(join(tmpdir(), "pointer-engine-test-")); roots.push(root);
+    const service = await EngineProcess.start(root, { defaultProvider: "claude", providers: { claude: { adapter: "anthropic",
+      baseUrl: `http://127.0.0.1:${server.port}`, apiKey: "fixture-claude", models: ["claude-opus-5-6"], allowPrivateNetwork: true } } });
+    engines.push(service);
+    const scope = new ContinuationScope("fixture-secret", "owner", "app");
+    const parameters = { type: "object", properties: { text: { type: "string" } }, required: ["text"] };
+    const ask = (path: string, agent: string) => service.inference(path, { method: "POST",
+      headers: scope.requestHeaders(new Headers({ "content-type": "application/json", "user-agent": agent }), "request"),
+      body: JSON.stringify(path === "/v1/messages"
+        ? { model: "claude/claude-opus-5-6", max_tokens: 64, stream: true, messages: [{ role: "user", content: "hello" }],
+          tools: [{ name: "answer", input_schema: parameters }], tool_choice: { type: "tool", name: "answer" } }
+        : { model: "claude/claude-opus-5-6", stream: true, messages: [{ role: "user", content: "hello" }],
+          tools: [{ type: "function", function: { name: "answer", parameters } }], tool_choice: "required" }),
+      signal: AbortSignal.timeout(15000) });
+    for (const path of ["/v1/chat/completions", "/v1/messages"]) {
+      sent.length = 0;
+      const refused = await projectEngineResponse(await ask(path, "another-client/3.0"), null, () => {});
+      expect(refused.status).toBe(400);
+      // The advice to change an engine setting is left out: nobody can reach that setting here.
+      expect((await refused.json() as any).error.message)
+        .toMatch(/does not support a forced tool_choice\. Send tool_choice "auto" and ask for the tool in the prompt\.$/);
+      expect(sent).toHaveLength(0);
+      const answered = await ask(path, "opencode/1.19.6 (linux)");
+      expect(answered.status).toBe(200);
+      expect(await answered.text()).toContain("answer");
+      expect(sent).toHaveLength(1);
+      expect(sent[0].tool_choice?.type ?? "auto").toBe("auto");
+    }
+  });
+
   test("provider errors stay failures and cancelled streams release the upstream", async () => {
     const service = await engine("failure");
     const refused = await service.request("/v1/responses", { model: "fixture/fixture-model", input: "force-provider-error", stream: false });

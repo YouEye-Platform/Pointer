@@ -1,5 +1,8 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
+// The form the pinned engine recognizes (its protocols/forced-tool-choice.ts).
+const OPENCODE_1 = /^opencode\/1(?:\.\d+){0,2}(?:[-+][0-9A-Za-z.+-]+)?(?:\s|$)/;
+
 /** Continuation handles remain usable after key rotation, within one instance. */
 export class ContinuationScope {
   constructor(private secret: string, private owner: string, private instance: string) {
@@ -62,6 +65,10 @@ export class ContinuationScope {
     const identity = "ptr_session_" + this.sign("conversation:" + (conversation ?? requestId));
     headers.set("x-opencode-session", identity);
     headers.set("session_id", identity);
+    // The engine refuses a forced tool choice on Claude models that don't take one, except from OpenCode 1, which
+    // forces a tool on every structured step and doesn't try again after a refusal. Only the fact that it is
+    // OpenCode 1 goes on, never the caller's own User-Agent.
+    if (OPENCODE_1.test(source.get("user-agent") ?? "")) headers.set("user-agent", "opencode/1");
     return headers;
   }
 }

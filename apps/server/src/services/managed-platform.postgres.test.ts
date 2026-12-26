@@ -1529,6 +1529,60 @@ describe.skipIf(!enabled)("managed platform PostgreSQL lifecycle", () => {
     expect((await request("/api/platform/v1/app-providers/market:ollama", { method: "DELETE" })).status).toBe(200);
   });
 
+  test("a group counts what its owner's active connections serve, with or without a saved key", async () => {
+    const actor = { sub: "group-count-person", iss: issuer, name: "Group count" };
+    const groupsOf = async () => {
+      const response = await request("/api/platform/v1/groups?owner=actor", {}, await assertion({ actor }));
+      expect(response.status).toBe(200);
+      return (await response.json() as any).items.find((item: any) => item.isDefault);
+    };
+    expect(await groupsOf()).toMatchObject({ enabledModelCount: 0, connectedProviderCount: 0, unavailableRouteCount: 0, status: "empty" });
+    const [owner] = await db.select().from(schema.users).where(and(eq(schema.users.externalIssuer, issuer), eq(schema.users.externalSubject, actor.sub)));
+    const [group] = await db.select().from(schema.modelGroups).where(and(eq(schema.modelGroups.userId, owner!.id), eq(schema.modelGroups.isDefault, true)));
+    // An app's provider, as a catalog sync writes it: an engine connection with models and no row in provider_keys.
+    const connection = async (name: string, engineProvider: string) => {
+      await db.insert(schema.providers).values({ id: `count-${name}`, name, type: "openai-compatible", baseUrl: "http://10.20.0.5:11434/v1" });
+      await db.insert(schema.providerAccounts).values({ id: `count-account-${name}`, userId: owner!.id, providerId: `count-${name}`, engineProvider, status: "active" });
+      await db.insert(schema.providerModels).values({ id: `count-model-${name}`, providerId: `count-${name}`, modelId: `${name}/model`, providerModelId: "model" });
+    };
+    const lists = (name: string) => db.insert(schema.providerAccountModels).values({ id: `count-listed-${name}`,
+      providerAccountId: `count-account-${name}`, providerModelId: `count-model-${name}` });
+    const entry = (name: string, position: number) => db.insert(schema.modelGroupEntries).values({ id: `count-entry-${name}`, groupId: group!.id,
+      modelId: `${name}/model`, providerId: `count-${name}`, providerAccountId: `count-account-${name}`, providerModelKey: `count-model-${name}`, enabled: true, position });
+    await connection("ollama", "app-ollama");
+    await lists("ollama");
+    await entry("ollama", 0);
+    expect(await groupsOf()).toMatchObject({ enabledModelCount: 1, connectedProviderCount: 1, unavailableRouteCount: 0, status: "available" });
+    const ensured = await request("/api/platform/v1/installations/managed-test-group-count", { method: "PUT", headers: idempotency("managed-group-count-001"),
+      body: JSON.stringify({ appId: "linkwarden", displayName: "Linkwarden", routingOwner: "actor", groupId: group!.id }) }, await assertion({ actor }));
+    expect(ensured.status).toBe(201);
+    const installation = async () => (await (await request("/api/platform/v1/installations/managed-test-group-count", {}, await assertion({ actor }))).json()) as any;
+    expect(await installation()).toMatchObject({ selectedGroup: { unavailableRouteCount: 0 }, drift: { unavailableRouteCount: 0 } });
+
+    // The app stopped: its connection is off and lists nothing.
+    await db.update(schema.providerAccounts).set({ status: "disabled" }).where(eq(schema.providerAccounts.id, "count-account-ollama"));
+    await db.delete(schema.providerAccountModels).where(eq(schema.providerAccountModels.providerAccountId, "count-account-ollama"));
+    expect(await groupsOf()).toMatchObject({ connectedProviderCount: 0, unavailableRouteCount: 1, status: "degraded" });
+    expect(await installation()).toMatchObject({ selectedGroup: { unavailableRouteCount: 1 }, drift: { unavailableRouteCount: 1 } });
+
+    // A provider with a saved key that lists no models serves nothing; once it lists them it counts.
+    await db.update(schema.providerAccounts).set({ status: "active" }).where(eq(schema.providerAccounts.id, "count-account-ollama"));
+    await lists("ollama");
+    await connection("keyed", "custom-keyed");
+    await db.insert(schema.providerKeys).values({ id: "count-key", userId: owner!.id, providerId: "count-keyed", providerAccountId: "count-account-keyed", apiKeyEncrypted: "fixture" });
+    await entry("keyed", 1);
+    expect(await groupsOf()).toMatchObject({ enabledModelCount: 2, connectedProviderCount: 1, unavailableRouteCount: 1, status: "degraded" });
+    await lists("keyed");
+    expect(await groupsOf()).toMatchObject({ connectedProviderCount: 2, unavailableRouteCount: 0, status: "available" });
+    // A connection from before the engine: inference refuses it, so it does not count.
+    await db.update(schema.providerAccounts).set({ engineProvider: null }).where(eq(schema.providerAccounts.id, "count-account-keyed"));
+    expect(await groupsOf()).toMatchObject({ connectedProviderCount: 1, unavailableRouteCount: 1, status: "degraded" });
+    await db.update(schema.providerAccounts).set({ engineProvider: "custom-keyed" }).where(eq(schema.providerAccounts.id, "count-account-keyed"));
+    // Another person's connection to the same provider serves nothing of theirs.
+    await db.update(schema.providerAccounts).set({ userId: serviceUserId }).where(eq(schema.providerAccounts.id, "count-account-keyed"));
+    expect(await groupsOf()).toMatchObject({ connectedProviderCount: 1, unavailableRouteCount: 1, status: "degraded" });
+  });
+
   test("never persists delivered credentials in idempotency or audit data", async () => {
     const [idempotencyRows, auditRows] = await Promise.all([
       db.select().from(schema.platformIdempotency),

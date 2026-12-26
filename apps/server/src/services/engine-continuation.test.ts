@@ -26,6 +26,16 @@ test("headers retain protocol features without forwarding credentials or arbitra
     .not.toBe(scope.requestHeaders(invalid, "two").get("session_id"));
 });
 
+test("only the fact that a caller is OpenCode 1 is forwarded, never its own User-Agent", () => {
+  const scope = new ContinuationScope("fixture-secret", "owner", "app");
+  const sent = (agent: string) => scope.requestHeaders(new Headers({ "user-agent": agent }), "request").get("user-agent");
+  for (const agent of ["opencode/1", "opencode/1.19.6", "opencode/1.19.6 (linux; private-host)", "opencode/1.20.0-beta.1 ai-sdk"])
+    expect(sent(agent)).toBe("opencode/1");
+  for (const agent of ["opencode/2.0.0", "opencode/10.1", "opencode/1.19.6.4", "curl/8.0 opencode/1.19.6", "Mozilla/5.0"])
+    expect(sent(agent)).toBeNull();
+  expect(scope.requestHeaders(new Headers(), "request").has("user-agent")).toBe(false);
+});
+
 test("video handles open only for the instance they were given to", () => {
   const scope = new ContinuationScope("fixture-secret", "owner", "instance-a");
   const handle = scope.encodeVideo("video_ocx_engine-handle");

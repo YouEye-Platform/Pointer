@@ -11,7 +11,7 @@ engine runtime; keep the standalone Next.js server separate. `packages/contracts
 
 ## Development
 
-Use the root-pinned toolchain: Node.js 26.15.1, pnpm 12.30.1, TypeScript 5.9.3,
+Use the root-pinned toolchain: Node.js 26.15.1, pnpm 12.31.0, TypeScript 5.9.3,
 and Bun 1.5.0. Install with `pnpm install --frozen-lockfile`; use pnpm for all
 workspace commands. Before proposing a cross-component change, run the
 relevant offline-safe root gates, beginning with `pnpm public-source:check`, `pnpm typecheck`,
@@ -27,7 +27,7 @@ from ordinary unit tests.
 The YouEye build is `.youeye/build/pointer`. It is headless, network-denied,
 and produces an unsigned `standalone.tar`. It selects the exact Bun 1.5.0
 `youeye-pointer-build-kit` and `pointer-opencodex` validator. Preserve
-the OpenCodex 2.100.30 pin, private engine state and matching UI content hashes.
+the OpenCodex 2.100.35 pin, private engine state and matching UI content hashes.
 Keep the committed
 `youeye.build.v1` manifest, `build_kind`, validation/profile values, trust
 boundary and output role unchanged unless the owning

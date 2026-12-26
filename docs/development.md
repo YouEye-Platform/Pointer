@@ -5,7 +5,7 @@
 Use the versions pinned at the repository root:
 
 - Node.js 26.15.1;
-- pnpm 12.30.1;
+- pnpm 12.31.0;
 - TypeScript 5.9.3;
 - Bun 1.5.0;
 - PostgreSQL 17 for integration tests.
