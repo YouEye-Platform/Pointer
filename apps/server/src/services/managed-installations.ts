@@ -12,6 +12,7 @@ import { db, schema } from "../db";
 import { hashApiKey } from "../middleware/api-key";
 import type { ManagementPrincipal } from "../middleware/auth";
 import { decrypt, encrypt } from "./encryption";
+import { liveGroupEntries } from "./live-entries";
 import { auditManagementAction } from "./management-audit";
 import {
   EXTERNAL_INSTALLATION_ID_PATTERN,
@@ -440,28 +441,17 @@ export async function installationView(
   const entries = group
     ? await db
         .select({
+          id: schema.modelGroupEntries.id,
           providerId: schema.modelGroupEntries.providerId,
           enabled: schema.modelGroupEntries.enabled,
         })
         .from(schema.modelGroupEntries)
         .where(eq(schema.modelGroupEntries.groupId, group.id))
     : [];
-  const providerIds = [...new Set(entries.filter((entry) => entry.enabled).map((entry) => entry.providerId))];
-  const ownProviders = providerIds.length
-    ? await db
-        .select({ providerId: schema.providerKeys.providerId })
-        .from(schema.providerKeys)
-        .where(
-          and(
-            eq(schema.providerKeys.userId, ownerUserId),
-            inArray(schema.providerKeys.providerId, providerIds)
-          )
-        )
-    : [];
-  const connectedProviders = new Set(ownProviders.map((row) => row.providerId));
+  const live = await liveGroupEntries(ownerUserId, group ? [group.id] : []);
   const enabledEntries = entries.filter((entry) => entry.enabled);
   const unavailableRouteCount = enabledEntries.filter(
-    (entry) => !connectedProviders.has(entry.providerId)
+    (entry) => !live.has(entry.id)
   ).length;
 
   const driftCodes: string[] = [];

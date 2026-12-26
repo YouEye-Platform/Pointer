@@ -36,6 +36,7 @@ import {
   validateExternalInstallationId,
   validateIdempotencyKey,
 } from "../services/managed-installations";
+import { liveGroupEntries } from "../services/live-entries";
 import { auditManagementAction } from "../services/management-audit";
 import {
   appProviderView, deleteAppProvider, listAppProviders, putAppProvider, putAppProviderSchema,
@@ -190,19 +191,7 @@ app.get("/groups", requirePermission("management.read"), async (c) => {
           .from(schema.modelGroupEntries)
           .where(inArray(schema.modelGroupEntries.groupId, groupIds))
       : [];
-    const providerIds = [...new Set(entries.map((entry) => entry.providerId))];
-    const ownProviders = providerIds.length
-      ? await db
-          .select({ providerId: schema.providerKeys.providerId })
-          .from(schema.providerKeys)
-          .where(
-            and(
-              eq(schema.providerKeys.userId, ownerUserId),
-              inArray(schema.providerKeys.providerId, providerIds)
-            )
-          )
-      : [];
-    const connectedProviders = new Set(ownProviders.map((row) => row.providerId));
+    const live = await liveGroupEntries(ownerUserId, groupIds);
     const linked = groupIds.length
       ? await db
           .select({
@@ -237,7 +226,7 @@ app.get("/groups", requirePermission("management.read"), async (c) => {
           (entry) => entry.groupId === group.id && entry.enabled
         );
         const unavailable = enabled.filter(
-          (entry) => !connectedProviders.has(entry.providerId)
+          (entry) => !live.has(entry.id)
         );
         const applications = linked
           .filter((item) => item.groupId === group.id)
@@ -249,7 +238,7 @@ app.get("/groups", requirePermission("management.read"), async (c) => {
           enabledModelCount: enabled.length,
           connectedProviderCount: new Set(
             enabled
-              .filter((entry) => connectedProviders.has(entry.providerId))
+              .filter((entry) => live.has(entry.id))
               .map((entry) => entry.providerId)
           ).size,
           unavailableRouteCount: unavailable.length,

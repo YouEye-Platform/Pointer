@@ -58,7 +58,7 @@ function countingRunner() {
       if (failing.has(owner)) return Promise.reject(new Error("fixture engine failure"));
       return enginePool.run(owner, initialEngineConfig, action);
     },
-    sync: owner => syncEngineCatalog(owner, false),
+    sync: (owner, onRead) => syncEngineCatalog(owner, false, onRead),
   };
   return { runs, failing, runner };
 }
@@ -293,7 +293,9 @@ check("an app's provider reaches everyone it admits, follows the app, and keeps 
 
   // A person's pause (through their own provider screen) survives a PUT; changing or removing it is refused.
   const asBen = appAs(benUser!.id);
-  expect((await asBen("/api/connections/providers?name=app-ollama", "PATCH", { disabled: true })).status).toBe(200);
+  const pausedByBen = await asBen("/api/connections/providers?name=app-ollama", "PATCH", { disabled: true });
+  expect(pausedByBen.status).toBe(200);
+  await pausedByBen.text(); // the engine stays in use until its answer is read
   expect((await engineRows(benUser!.id)).find(row => row.name === "app-ollama")?.disabled).toBe(true);
   for (const [path, method, payload] of [
     ["/api/connections/providers?name=app-ollama", "DELETE", undefined],
@@ -313,7 +315,9 @@ check("an app's provider reaches everyone it admits, follows the app, and keeps 
   await drain(runner);
   expect((await engineRows(benUser!.id)).find(row => row.name === "app-ollama")?.disabled).toBe(true);
   expect((await engineRows(anaUser!.id)).find(row => row.name === "app-ollama")?.disabled).toBeFalsy();
-  expect((await asBen("/api/connections/providers?name=app-ollama", "PATCH", { disabled: false })).status).toBe(200);
+  const resumedByBen = await asBen("/api/connections/providers?name=app-ollama", "PATCH", { disabled: false });
+  expect(resumedByBen.status).toBe(200);
+  await resumedByBen.text(); // the engine stays in use until its answer is read
 
   // Taking one person off removes it from their engine only.
   await putAppProvider(principal, "market:ollama", body(ollama.url, [ana]));
@@ -370,7 +374,7 @@ check("a provider the engine refuses waits by itself, and a queue turn never tur
           : engine.management(path, init),
       })));
     },
-    sync: owner => syncEngineCatalog(owner, false),
+    sync: (owner, onRead) => syncEngineCatalog(owner, false, onRead),
   };
   // Fay's engine is running (an engine start puts every app provider right by itself, past this runner).
   await putAppProvider(principal, "market:good", body(good.url, [fay], { name: "Good" }));
@@ -497,6 +501,364 @@ check("a person who had no working provider gets one of the app's chat models pi
   await drain(runner);
   void processAppProviderOwner;
 }, 300_000);
+
+/** Run the queue, cutting back-offs short, until the owner has these models of the app. The engine itself waits 30 s
+ *  after a read of a dead app, so a wait here may take that long. */
+async function modelsArrive(owner: string, engineName: string, models: string[], runner: AppProviderRunner, limitMs = 45_000) {
+  const until = Date.now() + limitMs;
+  for (;;) {
+    await runAppProviderQueue(runner);
+    const usable = await usableModels(owner, engineName);
+    if (JSON.stringify(usable) === JSON.stringify([...models].sort()) || Date.now() > until) return usable;
+    await Bun.sleep(1_000);
+    await db.update(schema.managedAppProviderPeople).set({ nextAttemptAt: new Date() }).where(eq(schema.managedAppProviderPeople.userId, owner));
+  }
+}
+
+/** Two other people take both engine slots, so the next use of anyone else's engine starts it afresh. */
+async function restartEngines() {
+  for (const other of [`slot-a-${crypto.randomUUID()}`, `slot-b-${crypto.randomUUID()}`])
+    await enginePool.run(other, initialEngineConfig, async () => new Response(null));
+}
+
+check("the models are back after a stop and a start of an app that answers late", async () => {
+  const sub = `start-${crypto.randomUUID()}`;
+  const app = fakeApp({ models: ["qwen3:1.7b"] });
+  const { runs, runner } = countingRunner();
+  await putAppProvider(principal, "market:late", body(app.url, [sub]));
+  const owner = (await userOf(sub))!.id;
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect(await usableModels(owner, "app-late")).toEqual(["qwen3:1.7b"]);
+
+  await putAppProvider(principal, "market:late", body(app.url, [sub], { state: "stopped" }));
+  app.state.down = true;
+  await drain(runner);
+  expect(await usableModels(owner, "app-late")).toEqual([]);
+  // The platform says running before the app answers.
+  await putAppProvider(principal, "market:late", body(app.url, [sub]));
+  await drain(runner);
+  expect(await usableModels(owner, "app-late")).toEqual([]);
+  expect((await resyncAppProviderModels()).changed).toBe(0);
+  app.state.down = false;
+  // The app's list is the one Pointer knew: the person is without its models, so their engine is asked all the same.
+  await resyncAppProviderModels();
+  expect((await person(owner, "app-late"))?.refreshModels).toBe(true);
+  expect(await modelsArrive(owner, "app-late", ["qwen3:1.7b"], runner)).toEqual(["qwen3:1.7b"]);
+  // And then no more.
+  runs.length = 0;
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect(runs).toEqual([]);
+  await deleteAppProvider(principal, "market:late");
+  await drain(runner);
+}, 120_000);
+
+check("a new model still arrives when the app was down as the engine read its list", async () => {
+  const sub = `refresh-${crypto.randomUUID()}`;
+  const app = fakeApp({ models: ["qwen3:1.7b"] });
+  const writes: string[] = [];
+  const { runner: plain } = countingRunner();
+  const runner: AppProviderRunner = { ...plain, run: (owner, action) => plain.run(owner, engine => action(Object.assign(Object.create(engine), {
+    management: (path: string, init: RequestInit = {}) => {
+      if (init.method === "POST") writes.push(path);
+      return engine.management(path, init);
+    },
+  }))) };
+  await putAppProvider(principal, "market:flaky", body(app.url, [sub]));
+  const owner = (await userOf(sub))!.id;
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect(await usableModels(owner, "app-flaky")).toEqual(["qwen3:1.7b"]);
+
+  // The record changes and the list too, then the app goes down before the engine reads it.
+  app.state.models = ["qwen3:1.7b", "qwen3:4b"];
+  await resyncAppProviderModels();
+  await db.update(schema.managedAppProviderPeople).set({ applied: null }).where(eq(schema.managedAppProviderPeople.userId, owner));
+  app.state.down = true;
+  writes.length = 0;
+  expect((await runAppProviderQueue(runner)).failed).toBe(1);
+  const failedAt = Date.now();
+  expect(writes).toEqual(["/api/providers", "/api/model-discovery/refresh"]);
+  // The engine took the record; only the models are still to be read.
+  const waiting = await person(owner, "app-flaky");
+  expect(waiting?.applied).not.toBeNull();
+  expect(waiting?.refreshModels).toBe(true);
+  expect(waiting?.attempts).toBe(1);
+  expect(waiting!.nextAttemptAt.getTime()).toBeGreaterThan(Date.now() + 20_000);
+  writes.length = 0;
+
+  // A read of the app that fails, then one that answers: the waiting refresh no longer waits out its back-off, only the
+  // 30 s in which the engine asks nothing again.
+  await db.update(schema.managedAppProviderPeople).set({ attempts: 9, nextAttemptAt: new Date(Date.now() + 3_600_000) })
+    .where(eq(schema.managedAppProviderPeople.userId, owner));
+  await resyncAppProviderModels();
+  expect((await person(owner, "app-flaky"))!.nextAttemptAt.getTime()).toBeGreaterThan(Date.now() + 15_000);
+  app.state.down = false;
+  await resyncAppProviderModels();
+  expect((await person(owner, "app-flaky"))!.nextAttemptAt.getTime()).toBeLessThanOrEqual(failedAt + 31_000);
+  expect((await person(owner, "app-flaky"))!.attempts).toBe(0);
+  expect(await modelsArrive(owner, "app-flaky", ["qwen3:1.7b", "qwen3:4b"], runner)).toEqual(["qwen3:1.7b", "qwen3:4b"]);
+  // The catalog may have read the models in the turn whose refresh still fell into the engine's 30 s: then one more ends it.
+  await db.update(schema.managedAppProviderPeople).set({ nextAttemptAt: new Date() }).where(eq(schema.managedAppProviderPeople.userId, owner));
+  await drain(runner);
+  expect(writes).not.toContain("/api/providers");
+  expect((await person(owner, "app-flaky"))?.refreshModels).toBe(false);
+  await deleteAppProvider(principal, "market:flaky");
+  await drain(runner);
+}, 120_000);
+
+check("a catalog sync while the app is down on a fresh engine does not lose its models for good", async () => {
+  const sub = `sync-${crypto.randomUUID()}`;
+  const app = fakeApp({ models: ["qwen3:1.7b"] });
+  const { runner } = countingRunner();
+  await putAppProvider(principal, "market:boot", body(app.url, [sub]));
+  const owner = (await userOf(sub))!.id;
+  await resyncAppProviderModels();
+  await drain(runner);
+  app.state.down = true;
+  await restartEngines();
+  // What the Models page asks when it opens.
+  expect((await appAs(owner)("/api/connections/sync", "POST", { reference: false })).status).toBe(200);
+  expect(await usableModels(owner, "app-boot")).toEqual([]);
+  app.state.down = false;
+  await resyncAppProviderModels();
+  expect(await modelsArrive(owner, "app-boot", ["qwen3:1.7b"], runner)).toEqual(["qwen3:1.7b"]);
+  await deleteAppProvider(principal, "market:boot");
+  await drain(runner);
+}, 120_000);
+
+check("an engine that read the app's list and offers none of it is asked once, not at every read", async () => {
+  const sub = `vain-${crypto.randomUUID()}`;
+  const app = fakeApp({ models: ["qwen3:1.7b"] });
+  const { runs, runner: plain } = countingRunner();
+  // The engine reads the app properly and the catalog still gets none of its models.
+  let offersNothing = true;
+  /** What happens while the engine works, once. */
+  let meanwhile: (() => Promise<unknown>) | undefined;
+  const runner: AppProviderRunner = { ...plain, sync: async (owner, onRead) => {
+    const result = await plain.sync(owner, onRead);
+    const now = meanwhile;
+    meanwhile = undefined;
+    await now?.();
+    if (offersNothing) for (const account of await db.select({ id: schema.providerAccounts.id }).from(schema.providerAccounts)
+      .where(and(eq(schema.providerAccounts.userId, owner), eq(schema.providerAccounts.engineProvider, "app-vain"))))
+      await db.delete(schema.providerAccountModels).where(eq(schema.providerAccountModels.providerAccountId, account.id));
+    return result;
+  } };
+  await putAppProvider(principal, "market:vain", body(app.url, [sub]));
+  const owner = (await userOf(sub))!.id;
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect(await usableModels(owner, "app-vain")).toEqual([]);
+  for (let round = 0; round < 3; round++) {
+    runs.length = 0;
+    await resyncAppProviderModels();
+    await drain(runner);
+    expect(runs).toEqual([]);
+  }
+  // Its app starts again (the same record): asked once more, and once only.
+  await putAppProvider(principal, "market:vain", body(app.url, [sub]));
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect(runs).toEqual([owner]);
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect(runs).toEqual([owner]);
+  // The app starts once more while the engine works: what that turn finds does not count for the new start.
+  runs.length = 0;
+  await putAppProvider(principal, "market:vain", body(app.url, [sub]));
+  await resyncAppProviderModels();
+  meanwhile = () => putAppProvider(principal, "market:vain", body(app.url, [sub]));
+  await drain(runner);
+  expect(runs).toEqual([owner]);
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect(runs).toEqual([owner, owner]);
+  // A sync brings the models back, and they are lost again: asked again.
+  runs.length = 0;
+  await syncEngineCatalog(owner, false);
+  expect(await usableModels(owner, "app-vain")).toEqual(["qwen3:1.7b"]);
+  await resyncAppProviderModels();
+  const [account] = await db.select({ id: schema.providerAccounts.id }).from(schema.providerAccounts)
+    .where(and(eq(schema.providerAccounts.userId, owner), eq(schema.providerAccounts.engineProvider, "app-vain")));
+  await db.delete(schema.providerAccountModels).where(eq(schema.providerAccountModels.providerAccountId, account!.id));
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect(runs).toEqual([owner]);
+  // Its list changes: asked again.
+  offersNothing = false;
+  app.state.models = ["qwen3:1.7b", "qwen3:4b"];
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect(await usableModels(owner, "app-vain")).toEqual(["qwen3:1.7b", "qwen3:4b"]);
+  // A person who paused the app is without its models on purpose.
+  const paused = await appAs(owner)("/api/connections/providers?name=app-vain", "PATCH", { disabled: true });
+  expect(paused.status).toBe(200);
+  await paused.text();
+  await appAs(owner)("/api/connections/sync", "POST", { reference: false });
+  expect(await usableModels(owner, "app-vain")).toEqual([]);
+  runs.length = 0;
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect(runs).toEqual([]);
+  await deleteAppProvider(principal, "market:vain");
+  await drain(runner);
+}, 120_000);
+
+check("a start of the app does not wait out a long back-off of an earlier refresh", async () => {
+  const sub = `backoff-${crypto.randomUUID()}`;
+  const app = fakeApp({ models: ["qwen3:1.7b"] });
+  const { runner } = countingRunner();
+  await putAppProvider(principal, "market:backoff", body(app.url, [sub]));
+  const owner = (await userOf(sub))!.id;
+  await resyncAppProviderModels();
+  await drain(runner);
+  // The app was away for hours: the refresh waits for its next try in an hour.
+  await db.update(schema.managedAppProviderPeople).set({ refreshModels: true, attempts: 9, nextAttemptAt: new Date(Date.now() + 3_600_000) })
+    .where(eq(schema.managedAppProviderPeople.userId, owner));
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect((await person(owner, "app-backoff"))?.refreshModels).toBe(true);
+  // It starts again with the same record.
+  await putAppProvider(principal, "market:backoff", body(app.url, [sub]));
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect(await person(owner, "app-backoff")).toMatchObject({ refreshModels: false, attempts: 0 });
+  await deleteAppProvider(principal, "market:backoff");
+  await drain(runner);
+}, 60_000);
+
+check("a person's turn leaves the engine slot to others while the catalog is rebuilt", async () => {
+  const sub = `slot-${crypto.randomUUID()}`;
+  const app = fakeApp({ models: ["qwen3:1.7b"] });
+  const { runner: plain } = countingRunner();
+  const statuses: number[] = [];
+  const runner: AppProviderRunner = { ...plain, sync: async (owner, onRead) => {
+    await plain.sync(owner, onRead);
+    // Still inside the sync: two other people use both slots at once (an answer that is not read keeps its slot).
+    const others: Response[] = [];
+    try {
+      for (const other of [`slot-a-${crypto.randomUUID()}`, `slot-b-${crypto.randomUUID()}`])
+        others.push(await enginePool.run(other, initialEngineConfig, async () => new Response("held")));
+    } finally { for (const response of others) { statuses.push(response.status); await response.text(); } }
+  } };
+  await putAppProvider(principal, "market:slot", body(app.url, [sub]));
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect(statuses.slice(0, 2)).toEqual([200, 200]);
+  expect(await usableModels((await userOf(sub))!.id, "app-slot")).toEqual(["qwen3:1.7b"]);
+  await deleteAppProvider(principal, "market:slot");
+  await drain(plain);
+}, 60_000);
+
+check("a record with its own model list has nothing for the engine to read", async () => {
+  const sub = `static-${crypto.randomUUID()}`;
+  const app = fakeApp({ models: ["served-model"] });
+  const { runner } = countingRunner();
+  await putAppProvider(principal, "market:static", body(app.url, [sub], {}, { models: ["listed-model"] }));
+  const owner = (await userOf(sub))!.id;
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect(await usableModels(owner, "app-static")).toEqual(["listed-model"]);
+  expect(await person(owner, "app-static")).toMatchObject({ refreshModels: false, attempts: 0 });
+  await deleteAppProvider(principal, "market:static");
+  await drain(runner);
+}, 60_000);
+
+check("a started app is read until it answers, once per app, and never after the jobs stop", async () => {
+  const sub = `watch-${crypto.randomUUID()}`;
+  const app = fakeApp({ models: ["qwen3:1.7b"] });
+  const quiet = fakeApp({ models: ["never-seen"] });
+  /** How often an app is asked for its list in a while. */
+  const readsIn = async (fake: typeof app, ms: number) => { const from = fake.state.keys.length; await Bun.sleep(ms); return fake.state.keys.length - from; };
+  const people = async (owner: string) => {
+    const until = Date.now() + 50_000;
+    while (Date.now() < until && !(await usableModels(owner, "app-watch")).length) await Bun.sleep(250);
+    return usableModels(owner, "app-watch");
+  };
+  let stop = startAppProviderJobs({ afterMs: [100, 200, 400], everyMs: 200, untilMs: 60_000 });
+  try {
+    await putAppProvider(principal, "market:watch", body(app.url, [sub]));
+    const owner = (await userOf(sub))!.id;
+    expect(await people(owner)).toEqual(["qwen3:1.7b"]);
+    // It answered: no more reads.
+    await Bun.sleep(500);
+    await appProviderQueueIdle();
+    expect(await readsIn(app, 800)).toBe(0);
+
+    // Stopped and started, answering late: no resync and no other call, and its models are back.
+    await putAppProvider(principal, "market:watch", body(app.url, [sub], { state: "stopped" }));
+    app.state.down = true;
+    await appProviderQueueIdle();
+    await putAppProvider(principal, "market:watch", body(app.url, [sub]));
+    await appProviderQueueIdle();
+    await Bun.sleep(1_000);
+    expect(await usableModels(owner, "app-watch")).toEqual([]);
+    app.state.down = false;
+    const answered = Date.now();
+    expect(await people(owner)).toEqual(["qwen3:1.7b"]);
+    // The engine was not told before the app answered, so its 30 s after a failed read never began.
+    expect(Date.now() - answered).toBeLessThan(15_000);
+    await appProviderQueueIdle();
+
+    // Two PUTs make one watch; a stop ends it.
+    quiet.state.down = true;
+    await putAppProvider(principal, "market:quiet", body(quiet.url, []));
+    await putAppProvider(principal, "market:quiet", body(quiet.url, []));
+    await putAppProvider(principal, "market:quiet", body(quiet.url, [], { name: "Quiet" }));
+    await Bun.sleep(500);
+    const reads = await readsIn(quiet, 2_000);
+    expect(reads).toBeGreaterThanOrEqual(7);
+    expect(reads).toBeLessThanOrEqual(11);
+    await putAppProvider(principal, "market:quiet", body(quiet.url, [], { state: "stopped" }));
+    await Bun.sleep(100);
+    expect(await readsIn(quiet, 1_000)).toBe(0);
+    await putAppProvider(principal, "market:quiet", body(quiet.url, []));
+    await Bun.sleep(300);
+    expect(await readsIn(quiet, 1_000)).toBeGreaterThan(2);
+    await deleteAppProvider(principal, "market:quiet");
+    await Bun.sleep(100);
+    expect(await readsIn(quiet, 1_000)).toBe(0);
+
+    // A sync that finds none of a running app's models starts a watch of its own; the stop function ends that too.
+    app.state.down = true;
+    await restartEngines();
+    expect((await appAs(owner)("/api/connections/sync", "POST", { reference: false })).status).toBe(200);
+    const synced = Date.now();
+    await Bun.sleep(500);
+    expect(await readsIn(app, 1_000)).toBeGreaterThan(2);
+    // This engine did ask too early. The person's turn waits until it asks again instead of failing meanwhile.
+    app.state.down = false;
+    const failures = () => logged.filter(line => line.includes("could not read the models of app-watch")).length;
+    const failedBefore = failures();
+    while (!(await usableModels(owner, "app-watch")).length && Date.now() - synced < 60_000) await Bun.sleep(250);
+    expect(await usableModels(owner, "app-watch")).toEqual(["qwen3:1.7b"]);
+    expect(Date.now() - synced).toBeLessThan(45_000);
+    expect(failures()).toBe(failedBefore);
+    await appProviderQueueIdle();
+    app.state.down = true;
+    await restartEngines();
+    expect((await appAs(owner)("/api/connections/sync", "POST", { reference: false })).status).toBe(200);
+    await Bun.sleep(500);
+    expect(await readsIn(app, 1_000)).toBeGreaterThan(2);
+    stop();
+    await Bun.sleep(300);
+    expect(await readsIn(app, 1_000)).toBe(0);
+
+    // Pointer starts while the app still does: watched from its start, for as long as the schedule says.
+    stop = startAppProviderJobs({ afterMs: [100], everyMs: 200, untilMs: 1_000 });
+    expect(await readsIn(app, 1_000)).toBeGreaterThan(2);
+    await Bun.sleep(400);
+    expect(await readsIn(app, 1_000)).toBe(0);
+  } finally {
+    stop();
+    await appProviderQueueIdle();
+  }
+  const { runner } = countingRunner();
+  await deleteAppProvider(principal, "market:watch");
+  await drain(runner);
+}, 180_000);
 
 check("a provider file adds each of its entries as a custom provider with its models, and saves back with the key only when asked", async () => {
   const owner = `file-owner-${Date.now()}`;

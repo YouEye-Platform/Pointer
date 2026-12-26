@@ -16,14 +16,11 @@ import { AddFromFile, SaveAsFile } from "./ProviderFile";
 import { IconAvatar } from "@/components/IconAvatar";
 import { Modal } from "@/components/Modal";
 import { inventory, type Preset, type Inventory } from "@/lib/provider-inventory";
+import { keyPageLink, webLink } from "@/lib/web-link";
 import { connectionFix, connectionTone } from "@/lib/provider-state";
 import { Banner, EmptyState, Icon, PageHeader, Section, StateWord } from "./ui";
 
 type Login = { url: string; deviceCode?: string; instructions?: string };
-
-function webLink(value?: string) {
-  try { const url = new URL(value ?? ""); return url.protocol === "https:" ? url.href : undefined; } catch { return undefined; }
-}
 
 const providerName = (preset: Preset) => preset.oauthProvider || preset.id;
 /** How a provider is connected, in the words of its connect step. */
@@ -265,7 +262,7 @@ export function ProviderDetail({ id }: { id: string }) {
     {id === "custom" && <div className="field"><label htmlFor="provider-name">{translateInterface("Provider name")}</label><input id="provider-name" value={name} onChange={event => setName(event.target.value)} pattern="[A-Za-z0-9._-]+" required /><span className="help">{translateInterface("Letters, numbers, dots, dashes and underscores. Apps see it in model names.")}</span></div>}
     {endpointFirst && endpointPart}
     <div className="field"><label htmlFor="provider-key">{keyOptional ? translateInterface("API key (if required)") : translateInterface("API key")}</label><input id="provider-key" type="password" autoComplete="off" value={key} onChange={event => setKey(event.target.value)} required={Boolean(current) || !keyOptional} />
-      <span className="help">{translateInterface("Stored by Pointer and never shown again.")} {webLink(preset.dashboardUrl) && <a href={webLink(preset.dashboardUrl)} target="_blank" rel="noreferrer">{translateInterface("Get a key from the provider")}</a>}</span></div>
+      <span className="help">{translateInterface("Stored by Pointer and never shown again.")} {keyPageLink(preset.dashboardUrl) && <a href={keyPageLink(preset.dashboardUrl)} target="_blank" rel="noreferrer">{translateInterface("Get a key from the provider")}</a>}</span></div>
     {current && <div className="field"><label htmlFor="provider-key-label">{translateInterface("Key label (optional)")}</label><input id="provider-key-label" value={label} onChange={event => setLabel(event.target.value)} /><span className="help">{translateInterface("A name to tell keys apart, such as whose account it is.")}</span></div>}
     {!endpointFirst && endpointPart}
     <div className="form-actions"><button className="btn-primary" disabled={Boolean(busy)} type="submit">{busy === "save" ? translateInterface("Connecting…") : current ? translateInterface("Add API key") : translateInterface("Connect provider")}</button></div>

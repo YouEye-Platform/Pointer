@@ -53,18 +53,25 @@ const identity = (prefix: string, ...parts: string[]) =>
 
 const ownerSyncs = new Map<string, Promise<unknown>>();
 
-/** Project non-secret engine inventory into Pointer's catalog and account scopes. */
-export function syncEngineCatalog(owner: string, includeReference = true) {
+/** Told by each sync, once the models are saved, which of the owner's usable connections had none, and when the engine
+ *  had given its list (app providers register here). */
+type SyncHook = (owner: string, empty: readonly string[], listed: number) => void;
+const syncHooks: SyncHook[] = [];
+export function onCatalogSync(hook: SyncHook) { syncHooks.push(hook); }
+
+/** Project non-secret engine inventory into Pointer's catalog and account scopes. `onRead`: the engine is no longer needed. */
+export function syncEngineCatalog(owner: string, includeReference = true, onRead?: () => void) {
   // Keep discovery and its publication in order for this owner. An older sync must not overwrite a newer snapshot.
   const previous = ownerSyncs.get(owner);
   const sync = (previous ? previous.catch(() => undefined) : Promise.resolve())
-    .then(() => syncOwnerInventory(owner, includeReference))
+    .then(() => syncOwnerInventory(owner, includeReference, onRead))
     .finally(() => { if (ownerSyncs.get(owner) === sync) ownerSyncs.delete(owner); });
   ownerSyncs.set(owner, sync);
   return sync;
 }
 
-async function syncOwnerInventory(owner: string, includeReference: boolean) {
+async function syncOwnerInventory(owner: string, includeReference: boolean, onRead?: () => void) {
+  let listed = 0;
   // Hold one engine lease while gathering both projections, including response
   // consumption. Invalid or failed discovery never erases the previous inventory.
   const inventory = await enginePool.run(owner, initialEngineConfig, async engine => {
@@ -89,6 +96,7 @@ async function syncOwnerInventory(owner: string, includeReference: boolean) {
       return z.array(modelSchema).parse(await models.json());
     };
     let modelRows = await readModels();
+    listed = Date.now();
     // Pointer groups alone decide which routes an app can use. The private
     // engine's discovery visibility must not introduce a second selection gate.
     let changed = false;
@@ -108,6 +116,7 @@ async function syncOwnerInventory(owner: string, includeReference: boolean) {
   const discovered = await inventory.json() as {
     providers: z.infer<typeof providerSchema>[]; models: z.infer<typeof modelSchema>[]; usable: string[];
   };
+  onRead?.();
   const usableNames = new Set(discovered.usable);
   const referenceOutput = await referenceOutputModalities();
   let count = 0;
@@ -182,6 +191,8 @@ async function syncOwnerInventory(owner: string, includeReference: boolean) {
     await db.update(schema.providerAccounts).set({ status: "disabled", updatedAt: new Date() })
       .where(eq(schema.providerAccounts.id, account.id));
   let catalogWarning: string | undefined;
+  const empty = discovered.usable.filter(name => !discovered.models.some(row => row.provider === name && !row.disabled));
+  if (empty.length) for (const hook of syncHooks) hook(owner, empty, listed);
   if (includeReference) {
     // Reference metadata and benchmark evidence are one catalog, including on
     // installations that deliberately turn periodic background jobs off.

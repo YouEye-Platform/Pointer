@@ -14,7 +14,13 @@ const diagnosticCodes = new Set(['context_length_exceeded', 'max_tokens', 'inval
   'internal_server_error', 'timeout', 'request_timeout', 'content_filter', 'invalid_image',
   'unsupported_parameter', 'unsupported_value', 'invalid_value', 'tool_use_failed', 'upstream_reset']);
 
-/** Observe public usage; only Responses identity fields are changed. */
+/** The engine's refusal of a forced tool ends with advice to change an engine setting, which nobody can reach here. */
+function withoutEngineSettingAdvice(value: unknown): void {
+  if (object(value) && object(value.error) && typeof value.error.message === "string")
+    value.error.message = value.error.message.replace(/, or set protocols\.forcedToolChoice to "auto" in OpenCodex[^.]*(?=\.)/, "");
+}
+
+/** Observe public usage; only Responses identity fields and advice about engine settings are changed. */
 export async function projectEngineResponse(response: Response, scope: ContinuationScope | null,
   finish: (usage: EngineUsage) => void,
   engineObservation?: () => EngineFailureReceipt["engine"]): Promise<Response> {
@@ -80,6 +86,7 @@ export async function projectEngineResponse(response: Response, scope: Continuat
   if (!response.headers.get("content-type")?.includes("text/event-stream")) {
     try {
       const value: unknown = await response.json();
+      if (!response.ok) withoutEngineSettingAdvice(value);
       observe(value);
       usage.complete = response.ok && !usage.failed;
       done();
