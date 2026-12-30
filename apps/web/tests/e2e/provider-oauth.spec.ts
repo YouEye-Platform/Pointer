@@ -84,7 +84,7 @@ test("connects a provider by signing in, without collecting a key", async ({
   await expect(page.getByRole("status").filter({ hasText: "Finish signing in with the provider." })).toBeVisible();
 
   await expect(page.getByText("ABCD-EFGH", { exact: true })).not.toBeVisible({ timeout: 10_000 });
-  await expect(page.getByRole("status").filter({ hasText: "Models refreshed" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "OrcaRouter is connected" })).toBeVisible();
   await expect(page.getByText("Connected", { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("region", { name: "Accounts" })).toContainText("owner@example.test");
   await expect(page.getByText("Orca Chat")).toBeVisible();

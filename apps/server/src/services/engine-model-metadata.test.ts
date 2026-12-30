@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
-import { engineModelMetadata } from "./engine-model-metadata";
+import { engineModelMetadata, KIND_RULES } from "./engine-model-metadata";
 
 test("engine discovery retains reasoning support and supported efforts for native clients", () => {
   expect(engineModelMetadata({ namespaced: "fixture/model", supportsReasoning: true, reasoningEfforts: ["low", "high", "max"] }))
-    .toEqual({ engineSelector: "fixture/model", kind: "chat", supportsReasoning: true, wireCapabilities: { reasoningEfforts: ["low", "high", "max"] } });
+    .toEqual({ engineSelector: "fixture/model", kind: "chat", kindRules: KIND_RULES, supportsReasoning: true, wireCapabilities: { reasoningEfforts: ["low", "high", "max"] } });
 });
 test("unknown capabilities remain unknown; explicit denials and future effort values do not invent support", () => {
-  expect(engineModelMetadata({ namespaced: "fixture/model" })).toEqual({ engineSelector: "fixture/model", kind: "chat" });
+  expect(engineModelMetadata({ namespaced: "fixture/model" })).toEqual({ engineSelector: "fixture/model", kind: "chat", kindRules: KIND_RULES });
   expect(engineModelMetadata({ namespaced: "fixture/model", supportsTools: false, supportsReasoning: false, reasoningEfforts: ["high"] }))
-    .toEqual({ engineSelector: "fixture/model", kind: "chat", supportsTools: false, supportsReasoning: false });
+    .toEqual({ engineSelector: "fixture/model", kind: "chat", kindRules: KIND_RULES, supportsTools: false, supportsReasoning: false });
   expect(engineModelMetadata({ namespaced: "fixture/model", supportsReasoning: true, reasoningEfforts: ["future", "low"] }).wireCapabilities)
     .toEqual({ reasoningEfforts: ["low"] });
 });
@@ -45,5 +45,5 @@ test("each model gets its kind: image, speech, video and chat; unknown is chat",
   expect(kind("whisper-1", ["text"])).toBe("speech");
   expect(kind("gpt-4o-transcribe", ["text"])).toBe("speech");
   expect(engineModelMetadata({ id: "studio-render", namespaced: "x/studio-render" }, { outputModalities: ["image"] }))
-    .toEqual({ engineSelector: "x/studio-render", kind: "image", outputModalities: ["image"] });
+    .toEqual({ engineSelector: "x/studio-render", kind: "image", kindRules: KIND_RULES, outputModalities: ["image"] });
 });

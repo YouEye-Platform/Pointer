@@ -7,13 +7,16 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Modal } from "@/components/Modal";
+import { useModelKindLabel } from "@/components/ModelKindBadge";
 import { api } from "@/lib/api";
+import { JOB_ORDER } from "@/lib/model-kind";
 import type { GroupSummary } from "@/lib/groups";
 import { IconAvatar } from "@/components/IconAvatar";
 import { ConfirmDialog, EmptyState, Icon, PageHeader, StateWord } from "@/components/ui";
 
 export default function GroupsPage() {
   const translateInterface = usePointerTranslations();
+  const kindLabel = useModelKindLabel();
   const format = usePointerFormats();
 
   const router = useRouter();
@@ -68,7 +71,7 @@ export default function GroupsPage() {
 
   return (
     <div className="page">
-      <PageHeader title={translateInterface("Model groups")} description={translateInterface("A group is the list of models an app may use, in the order Pointer tries them. Link a group to an instance to give its app those models.")}
+      <PageHeader title={translateInterface("Model groups")} description={translateInterface("A group is the list of models an app may use, in the order Pointer tries them. Choose a group for each app under Apps and keys.")}
         actions={<button className="btn-primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} />{translateInterface("New group")}</button>} />
       <p className="sr-only" aria-live="polite">{status}</p>
       {error && <div className="notice danger" role="alert"><Icon name="fail" /><div><span>{error}</span>{!loading && <button className="btn-sm" onClick={load}>{translateInterface("Retry")}</button>}</div></div>}
@@ -76,7 +79,7 @@ export default function GroupsPage() {
         <CardsSkeleton label={translateInterface("Loading model groups")} className="stack" />
       ) : groups.length === 0 ? (
         <EmptyState icon="layers" title={translateInterface("No model groups")} actions={<button className="btn-primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} />{translateInterface("New group")}</button>}>
-          <p>{translateInterface("Create a group, add the models your apps may use, then link it to an instance.")}</p>
+          <p>{translateInterface("Create a group, add the models your apps may use, then choose it for an app.")}</p>
         </EmptyState>
       ) : (
         <ul className="list" aria-label={translateInterface("Model groups")}>
@@ -84,10 +87,12 @@ export default function GroupsPage() {
             <li className="list-row no-lead wide" key={group.id}>
               <span className="row-main">
                 <Link href={`/groups/${encodeURIComponent(group.id)}`}><strong>{group.name}</strong></Link>
-                <span className="row-sub">{translateInterface("{models} models, {enabled} enabled", {models: group.entryCount, enabled: group.enabledEntryCount})}</span>
+                <span className="row-sub">{group.kindCounts && Object.keys(group.kindCounts).length > 0
+                  ? JOB_ORDER.filter(kind => group.kindCounts![kind]).map(kind => `${kindLabel(kind)} ${format.number(group.kindCounts![kind]!)}`).join(", ")
+                  : translateInterface("{models} models, {enabled} enabled", {models: group.entryCount, enabled: group.enabledEntryCount})}</span>
               </span>
               <span className="row-meta group-preview">
-                {group.previewEntries.length === 0 ? <span className="muted">{translateInterface("No models yet")}</span> : group.previewEntries.map((entry, index) => <span className="model-pill" key={entry.id}><span className="pill-n">{index + 1}</span><IconAvatar iconKey={entry.modelIconKey} name={entry.modelName} size={16} />{entry.alias || entry.modelName}</span>)}
+                {group.previewEntries.length === 0 ? <span className="muted">{translateInterface("No models yet")}</span> : group.previewEntries.map((entry) => <span className="model-pill" key={entry.id}><IconAvatar iconKey={entry.modelIconKey} name={entry.modelName} size={16} />{entry.alias || entry.modelName}</span>)}
                 {group.enabledEntryCount > group.previewEntries.length && <span className="muted">{translateInterface("+{count} more", {count: format.number(group.enabledEntryCount - group.previewEntries.length)})}</span>}
               </span>
               <span className="row-end below">
@@ -99,9 +104,9 @@ export default function GroupsPage() {
           ))}
         </ul>
       )}
-      {groups.some(group => group.isDefault) && <p className="help">{translateInterface("New instances start with the default group, and the stars on Models add to it. It cannot be deleted.")}</p>}
+      {groups.some(group => group.isDefault) && <p className="help">{translateInterface("New apps start with the default group, and the stars on Models add to it. It cannot be deleted.")}</p>}
       {confirming && <ConfirmDialog title={translateInterface("Delete {name}?", {name: confirming.name})} confirmLabel={translateInterface("Delete group")} busy={removing} busyLabel={translateInterface("Deleting…")} onCancel={() => setConfirming(null)} onConfirm={() => void remove(confirming)}>
-        <p>{translateInterface("Its model list and routing choices are removed. Instances linked to it are left without a group until you link another.")}</p>
+        <p>{translateInterface("Its model list and routing choices are removed. Apps that use it are left without a group until you choose another.")}</p>
       </ConfirmDialog>}
       {creating && <CreateGroupModal onClose={() => setCreating(false)} onCreated={(group) => {
         setCreating(false);

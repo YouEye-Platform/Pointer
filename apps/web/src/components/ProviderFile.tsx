@@ -24,7 +24,7 @@ const API_NAMES: Record<string, string> = {
  * as the person says. The server reads the file; nothing is added before "Add".
  */
 export function AddFromFile({ existing, onClose, onAdded }: {
-  existing: ReadonlySet<string>; onClose: () => void; onAdded: (count: number) => Promise<void> | void;
+  existing: ReadonlySet<string>; onClose: () => void; onAdded: (count: number, names: string[]) => Promise<void> | void;
 }) {
   const translateInterface = usePointerTranslations();
   const [text, setText] = useState("");
@@ -70,7 +70,7 @@ export function AddFromFile({ existing, onClose, onAdded }: {
       }
       setOutcomes({ ...next });
     }
-    const saved = Object.values(next).filter(outcome => outcome.state !== "failed").length;
+    const names = Object.entries(next).filter(([, outcome]) => outcome.state !== "failed").map(([name]) => name), saved = names.length;
     try {
       if (saved) await api.post("/api/connections/sync", {});
     } catch { /* the providers are saved; their models are read again with the next refresh */ }
@@ -79,7 +79,7 @@ export function AddFromFile({ existing, onClose, onAdded }: {
       setError(translateInterface("Some providers could not be added. The others are saved."));
       return;
     }
-    await onAdded(saved);
+    await onAdded(saved, names);
   }
 
   return <Modal title={translateInterface("Add from a file")} onClose={() => { if (busy !== "add") onClose(); }}>

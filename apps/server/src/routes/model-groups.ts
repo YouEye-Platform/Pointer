@@ -6,7 +6,9 @@ import { db, schema } from "../db";
 import { authMiddleware, type AuthUser } from "../middleware/auth";
 import { resolveModelIconKey, resolveProviderIconKey } from "../services/brand-icons";
 import { invalidateModelResolutionCache } from "../services/model-resolution";
-import { storedModelKind } from "../services/model-kind";
+import { embeddingUsers } from "../services/embedding-uses";
+import { entryJobs, reorderJob, servedJobs, storedJobs } from "../services/group-jobs";
+import { MODEL_KINDS, storedModelKinds, storedVoices, type ModelKind } from "../services/model-kind";
 import {
   isReservedModelAlias,
   normalizeManualModelAlias,
@@ -40,11 +42,11 @@ app.put("/:id/routing", async c => {
     if (!group) return { status: 404 as const, error: "Group not found" };
     const entries = await tx.select().from(schema.modelGroupEntries).where(eq(schema.modelGroupEntries.groupId, group.id));
     const modelKeys = entries.map(entry => entry.providerModelKey).filter((key): key is string => Boolean(key));
-    const kindByModel = new Map((modelKeys.length ? await tx.select({ id: schema.providerModels.id, raw: schema.providerModels.rawMetadata })
-      .from(schema.providerModels).where(inArray(schema.providerModels.id, modelKeys)) : []).map(row => [row.id, storedModelKind(row.raw)]));
-    const entryKind = (id: string) => {
-      const key = entries.find(entry => entry.id === id)?.providerModelKey;
-      return (key && kindByModel.get(key)) || "chat";
+    const rawByModel = new Map((modelKeys.length ? await tx.select({ id: schema.providerModels.id, raw: schema.providerModels.rawMetadata })
+      .from(schema.providerModels).where(inArray(schema.providerModels.id, modelKeys)) : []).map(row => [row.id, row.raw]));
+    const chats = (id: string) => {
+      const entry = entries.find(entry => entry.id === id);
+      return Boolean(entry && servedJobs(entry, rawByModel.get(entry.providerModelKey ?? "")).includes("chat"));
     };
     const names = new Set<string>();
     for (const combo of combos) {
@@ -57,9 +59,9 @@ app.put("/:id/routing", async c => {
       const ids = combo.targets.map(target => target.entryId);
       if (new Set(ids).size !== ids.length || ids.some(id => !entries.some(entry => entry.id === id && entry.enabled && entry.providerAccountId)))
         return { status: 400 as const, error: "Every target must be a distinct enabled entry in this group" };
-      // Image, speech and video jobs name one model: the engine picks their connection itself (text to speech has no route).
-      if (ids.some(id => entryKind(id) !== "chat"))
-        return { status: 400 as const, error: "Routing rules take chat models only; image, speech, video and text-to-speech models are used by their own name" };
+      // Every other job names one model; its connection answers it.
+      if (ids.some(id => !chats(id)))
+        return { status: 400 as const, error: "Routing rules take chat models only; models for other jobs are used by their own name" };
     }
     await tx.update(schema.modelGroups).set({ routingCombos: combos }).where(eq(schema.modelGroups.id, group.id));
     return { status: 200 as const, combos };
@@ -107,6 +109,16 @@ async function orderedEntryIds(tx: any, groupId: string): Promise<string[]> {
     .where(eq(schema.modelGroupEntries.groupId, groupId))
     .orderBy(...entryOrder());
   return rows.map((row: { id: string }) => row.id);
+}
+
+/** The group's rows in order, each with the lists it is in. */
+async function entriesWithJobs(tx: any, groupId: string): Promise<{ id: string; jobs: ModelKind[] }[]> {
+  const rows = await tx.select({ id: schema.modelGroupEntries.id, kinds: schema.modelGroupEntries.kinds, raw: schema.providerModels.rawMetadata })
+    .from(schema.modelGroupEntries)
+    .leftJoin(schema.providerModels, eq(schema.providerModels.id, schema.modelGroupEntries.providerModelKey))
+    .where(eq(schema.modelGroupEntries.groupId, groupId))
+    .orderBy(...entryOrder());
+  return rows.map((row: { id: string; kinds: unknown; raw: unknown }) => ({ id: row.id, jobs: entryJobs(row, row.raw) }));
 }
 
 async function writeContiguousOrder(tx: any, groupId: string, entryIds: string[]) {
@@ -351,16 +363,22 @@ async function enrichEntries(entries: GroupEntry[], userId: string) {
       ].some((value) => value === entry.modelId)
     );
     const providerModel = exact ?? (fallbackCandidates.length === 1 ? fallbackCandidates[0] : null);
-    return { entry, providerModel, kind: storedModelKind(providerModel?.rawMetadata) };
+    return { entry, providerModel, jobs: entryJobs(entry, providerModel?.rawMetadata), served: servedJobs(entry, providerModel?.rawMetadata) };
   });
   // The role aliases (default, utility, …) go to chat models only, as resolution does; a slot the group has no chat
   // model for (secondary, utility in a one-model group) is answered by the default model, which shows its names too.
-  const roleModels = resolved.filter(({ entry, kind }) => entry.enabled && kind === "chat").slice(0, POSITIONAL_MODEL_ALIASES.length);
+  const roleModels = resolved.filter(({ entry, served }) => entry.enabled && served.includes("chat")).slice(0, POSITIONAL_MODEL_ALIASES.length);
   const roleByEntry = new Map<string, string[]>(roleModels.map(({ entry }, index) => [entry.id, [...POSITIONAL_MODEL_ALIASES[index]!]]));
   if (roleModels.length) for (const aliases of POSITIONAL_MODEL_ALIASES.slice(roleModels.length))
     roleByEntry.get(roleModels[0]!.entry.id)!.push(...aliases);
 
-  return resolved.map(({ entry, providerModel, kind }) => {
+  // Vectors of one model cannot be read by another: the apps that built a search on it lose it with the model.
+  const embeddings = resolved.filter(row => row.jobs.includes("embedding") && row.providerModel)
+    .map(row => ({ groupId: row.entry.groupId, providerId: row.entry.providerId, model: row.providerModel!.providerModelId }));
+  const searches = (await Promise.all([...new Set(embeddings.map(row => row.groupId))].map(async groupId =>
+    (await embeddingUsers(groupId, embeddings.filter(row => row.groupId === groupId))).map(use => ({ ...use, groupId }))))).flat();
+
+  return resolved.map(({ entry, providerModel, jobs, served }) => {
     const catalogEntityId = entry.catalogEntityId ?? providerModel?.catalogEntityId ?? null;
     const entity = catalogEntityId ? entityById.get(catalogEntityId) : null;
     const provider = providerById.get(entry.providerId);
@@ -377,7 +395,13 @@ async function enrichEntries(entries: GroupEntry[], userId: string) {
       providerModelKey: providerModel?.id ?? entry.providerModelKey,
       modelName,
       displayName: modelName,
-      kind,
+      // The lists the entry is in; `modelKinds` is everything its model does, the jobs it can be added for.
+      kind: served[0] ?? jobs[0]!,
+      kinds: jobs,
+      modelKinds: storedModelKinds(providerModel?.rawMetadata),
+      ...(jobs.includes("embedding") ? { searchApps: searches.filter(use => use.groupId === entry.groupId && use.providerId === entry.providerId
+        && use.model === providerModel?.providerModelId).map(({ instanceId, name, lastUsedAt }) => ({ instanceId, name, lastUsedAt })) } : {}),
+      ...(served.includes("tts") ? { voices: storedVoices(providerModel?.rawMetadata) ?? [] } : {}),
       modelSlug: entity?.stableSlug ?? null,
       canonicalSlug: entity?.stableSlug ?? null,
       modelIconKey: resolveModelIconKey({ id: catalogEntityId ?? entry.modelId, name: modelName, creator }),
@@ -436,8 +460,15 @@ async function groupSummaries(userId: string) {
     if (rows.length < 3) rows.push(entry);
     previewsByGroup.set(entry.groupId, rows);
   }
+  const kinds = (groupId: string) => {
+    const counts: Partial<Record<ModelKind, number>> = {};
+    for (const entry of enrichedPreviews) if (entry.groupId === groupId) for (const kind of entry.kinds) counts[kind] = (counts[kind] ?? 0) + 1;
+    return counts;
+  };
   return groups.map((group) => ({
     ...group,
+    // How many models that are switched on each list has.
+    kindCounts: kinds(group.id),
     entryCount: countByGroup.get(group.id)?.entryCount ?? 0,
     enabledEntryCount: countByGroup.get(group.id)?.enabledEntryCount ?? 0,
     previewEntries: previewsByGroup.get(group.id) ?? [],
@@ -507,8 +538,14 @@ app.get("/default", async (c) => {
   });
   const entries = await db.select().from(schema.modelGroupEntries)
     .where(eq(schema.modelGroupEntries.groupId, group.id)).orderBy(...entryOrder());
-  return c.json({ ...group, entries: await enrichEntries(entries, user.id) });
+  const [enriched, usedBy] = await Promise.all([enrichEntries(entries, user.id), groupUsers(group.id, user.id)]);
+  return c.json({ ...group, entries: enriched, usedBy });
 });
+
+/** The apps whose requests this group answers. */
+const groupUsers = (groupId: string, userId: string) => db.select({ instanceId: schema.instances.id, name: schema.instances.name })
+  .from(schema.instances).where(and(eq(schema.instances.modelGroupId, groupId), eq(schema.instances.userId, userId), eq(schema.instances.state, "active")))
+  .orderBy(schema.instances.name);
 
 app.get("/:id", async (c) => {
   const user = c.get("user");
@@ -516,13 +553,14 @@ app.get("/:id", async (c) => {
   if (!group) return c.json({ error: "Group not found", code: "group_not_found" }, 404);
   const entries = await db.select().from(schema.modelGroupEntries)
     .where(eq(schema.modelGroupEntries.groupId, group.id)).orderBy(...entryOrder());
-  return c.json({ ...group, entries: await enrichEntries(entries, user.id) });
+  const [enriched, usedBy] = await Promise.all([enrichEntries(entries, user.id), groupUsers(group.id, user.id)]);
+  return c.json({ ...group, entries: enriched, usedBy });
 });
 
 const updateGroupSchema = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   position: z.number().int().min(0).optional(),
-});
+}).refine(change => Object.keys(change).length > 0, "Name what to change");
 
 app.put("/:id", async (c) => {
   const user = c.get("user");
@@ -612,7 +650,17 @@ const addEntrySchema = z.object({
   providerModelKey: z.string().min(1),
   providerAccountId: z.string().min(1).optional(),
   alias: z.string().max(200).optional(),
+  /** The list to add it to; the model's main job when absent. A model already in the group joins that list too. */
+  kind: z.enum(MODEL_KINDS).optional(),
 });
+
+/** What a stored model does, read with its row. */
+async function modelMetadata(tx: any, providerModelKey: string | null): Promise<unknown> {
+  if (!providerModelKey) return undefined;
+  const [row] = await tx.select({ raw: schema.providerModels.rawMetadata }).from(schema.providerModels)
+    .where(eq(schema.providerModels.id, providerModelKey)).limit(1);
+  return row?.raw;
+}
 
 /**
  * Add a model to a person's group, as the Groups screen does: the route must be one of their usable connections, and
@@ -620,6 +668,12 @@ const addEntrySchema = z.object({
  * working provider); otherwise it goes last.
  */
 export async function addGroupEntry(userId: string, groupId: string, input: z.infer<typeof addEntrySchema>, options: { first?: boolean } = {}) {
+  const added = await insertGroupEntry(userId, groupId, input, options);
+  if ("entry" in added) invalidateModelResolutionCache();
+  return added;
+}
+
+async function insertGroupEntry(userId: string, groupId: string, input: z.infer<typeof addEntrySchema>, options: { first?: boolean }) {
   const alias = normalizedAliasOrError(input.alias);
   if ("error" in alias) return alias;
   return db.transaction(async (tx) => {
@@ -627,6 +681,19 @@ export async function addGroupEntry(userId: string, groupId: string, input: z.in
     if (!group) return { error: "group_not_found" as const };
     const selected = await resolveSelectableRoute(tx, userId, input.catalogEntityId, input.providerModelKey, input.providerAccountId);
     if (!selected.route) return { error: selected.error! };
+    const raw = await modelMetadata(tx, selected.route.providerModelKey);
+    const job = input.kind ?? storedModelKinds(raw)[0]!;
+    if (!storedModelKinds(raw).includes(job)) return { error: "model_kind_mismatch" as const };
+    const [present] = await tx.select().from(schema.modelGroupEntries).where(and(
+      eq(schema.modelGroupEntries.groupId, group.id), eq(schema.modelGroupEntries.providerModelKey, selected.route.providerModelKey),
+      eq(schema.modelGroupEntries.providerAccountId, selected.providerAccountId))).limit(1);
+    if (present && input.kind) {
+      const jobs = entryJobs(present, raw);
+      if (jobs.includes(job)) return { error: "model_route_already_in_group" as const };
+      const [entry] = await tx.update(schema.modelGroupEntries).set({ kinds: storedJobs([...jobs, job], raw) })
+        .where(eq(schema.modelGroupEntries.id, present.id)).returning();
+      return { entry: entry! };
+    }
     const publicName = await validatePublicModelName(tx, group.id, input.catalogEntityId, alias.value);
     if ("error" in publicName) return publicName;
     const ids = await orderedEntryIds(tx, group.id);
@@ -641,6 +708,7 @@ export async function addGroupEntry(userId: string, groupId: string, input: z.in
       alias: alias.value,
       enabled: true,
       position: ids.length,
+      kinds: storedJobs([job], raw),
     }).returning();
     if (options.first && ids.length) await writeContiguousOrder(tx, group.id, [entry!.id, ...ids]);
     return { entry: options.first && ids.length ? { ...entry!, position: 0 } : entry! };
@@ -667,7 +735,8 @@ app.post("/:id/entries", async (c) => {
   return c.json(result.entry, 201);
 });
 
-const reorderEntriesSchema = z.object({ entryIds: z.array(z.string().min(1)).max(1_000) });
+/** The whole group in a new order, or with `kind` one list of it: then `entryIds` are that list's entries. */
+const reorderEntriesSchema = z.object({ entryIds: z.array(z.string().min(1)).max(1_000), kind: z.enum(MODEL_KINDS).optional() });
 app.put("/:id/entries/reorder", async (c) => {
   const user = c.get("user");
   const body = reorderEntriesSchema.safeParse(await c.req.json());
@@ -678,10 +747,12 @@ app.put("/:id/entries/reorder", async (c) => {
   const result = await db.transaction(async (tx) => {
     const group = await lockOwnedGroup(tx, c.req.param("id"), user.id);
     if (!group) return "not_found" as const;
-    const currentIds = await orderedEntryIds(tx, group.id);
+    const job = body.data.kind;
+    const rows = job ? await entriesWithJobs(tx, group.id) : [];
+    const currentIds = job ? rows.filter(row => row.jobs.includes(job)).map(row => row.id) : await orderedEntryIds(tx, group.id);
     if (currentIds.length !== body.data.entryIds.length
       || currentIds.some((id) => !body.data.entryIds.includes(id))) return "stale" as const;
-    await writeContiguousOrder(tx, group.id, body.data.entryIds);
+    await writeContiguousOrder(tx, group.id, job ? reorderJob(rows, job, body.data.entryIds) : body.data.entryIds);
     return "updated" as const;
   });
   if (result === "not_found") return c.json({ error: "Group not found", code: "group_not_found" }, 404);
@@ -694,6 +765,8 @@ const updateEntrySchema = z.object({
   providerAccountId: z.string().min(1).optional(),
   alias: z.string().max(200).nullable().optional(),
   enabled: z.boolean().optional(),
+  /** The voice for requests that name none the model has; null for the model's own. */
+  voice: z.string().trim().min(1).max(100).nullable().optional(),
 });
 
 app.put("/:id/entries/:entryId", async (c) => {
@@ -725,6 +798,7 @@ app.put("/:id/entries/:entryId", async (c) => {
       updates.alias = alias.value;
     }
     if (body.data.enabled !== undefined) updates.enabled = body.data.enabled;
+    if (body.data.voice !== undefined) updates.voice = body.data.voice;
     if (body.data.providerModelKey !== undefined || body.data.providerAccountId !== undefined) {
       if (!entry.catalogEntityId) return { error: "entry_needs_review" as const };
       const selected = await resolveSelectableRoute(
@@ -758,17 +832,27 @@ app.put("/:id/entries/:entryId", async (c) => {
   return c.json(result.entry);
 });
 
+/** Remove an entry from the group, or with `?kind=` from one list of it; from its last list it leaves the group. */
 app.delete("/:id/entries/:entryId", async (c) => {
   const user = c.get("user");
+  const parsed = z.enum(MODEL_KINDS).optional().safeParse(c.req.query("kind"));
+  if (!parsed.success) return c.json({ error: "Unknown kind of model", code: "invalid_request" }, 400);
+  const job = parsed.data;
   const result = await db.transaction(async (tx) => {
     const group = await lockOwnedGroup(tx, c.req.param("id"), user.id);
     if (!group) return "group_not_found" as const;
-    const rows = await tx.delete(schema.modelGroupEntries)
-      .where(and(
-        eq(schema.modelGroupEntries.id, c.req.param("entryId")),
-        eq(schema.modelGroupEntries.groupId, group.id),
-      )).returning({ id: schema.modelGroupEntries.id });
-    if (!rows.length) return "entry_not_found" as const;
+    const own = and(eq(schema.modelGroupEntries.id, c.req.param("entryId")), eq(schema.modelGroupEntries.groupId, group.id));
+    const [entry] = await tx.select().from(schema.modelGroupEntries).where(own).limit(1);
+    if (!entry) return "entry_not_found" as const;
+    const raw = await modelMetadata(tx, entry.providerModelKey);
+    const jobs = entryJobs(entry, raw);
+    if (job && !jobs.includes(job)) return "entry_not_found" as const;
+    const kept = job ? jobs.filter(kind => kind !== job) : [];
+    if (kept.length) {
+      await tx.update(schema.modelGroupEntries).set({ kinds: storedJobs(kept, raw) }).where(own);
+      return "deleted" as const;
+    }
+    await tx.delete(schema.modelGroupEntries).where(own);
     await writeContiguousOrder(tx, group.id, await orderedEntryIds(tx, group.id));
     return "deleted" as const;
   });

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {createPointerFormats, translatePointer} from './i18n';
+import {configureHostRuntime, type HostRuntime} from './host-runtime';
 import {interfaceLocales} from './locale';
 
 test('messages interpolate user content as plain text and preserve unknown keys', () => {
@@ -73,4 +74,14 @@ test('every plural message reads as words for any count in every language', () =
 test('a value is written once and never read as a message', () => {
   assert.equal(translatePointer('en', '{date}: {requests} requests, {cost}', {date: '{cost} #', requests: 2, cost: '$1'}), '{cost} #: 2 requests, $1');
   assert.equal(translatePointer('en', '{count} days', {count: 'several'}), 'several days');
+});
+test('inside YouEye the service has one name, and a value keeps its own', () => {
+  const text = 'Not usable here: Pointer can use this connection only for {jobs}.';
+  assert.match(translatePointer('en', text, {jobs: 'Chat'}), /Pointer can use/);
+  configureHostRuntime({} as HostRuntime);
+  try {
+    assert.equal(translatePointer('en', text, {jobs: 'Pointer Chat'}), 'Not usable here: YouEye AI can use this connection only for Pointer Chat.');
+    for (const locale of interfaceLocales) for (const key of Object.keys(JSON.parse(readFileSync(new URL('../messages/en.json', import.meta.url), 'utf8'))))
+      assert.doesNotMatch(translatePointer(locale, key), /\bPointer\b/, `${locale}: ${key}`);
+  } finally { configureHostRuntime(null); }
 });

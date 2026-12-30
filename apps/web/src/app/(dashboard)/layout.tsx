@@ -15,7 +15,7 @@ const NAV = [
   { href: "/providers", label: "Providers", icon: "plug", section: "Set up" },
   { href: "/models", label: "Models", icon: "box", section: "Set up" },
   { href: "/groups", label: "Model groups", icon: "layers", section: "Set up" },
-  { href: "/instances", label: "Instances and keys", icon: "key", section: "Set up" },
+  { href: "/instances", label: "Apps and keys", icon: "key", section: "Set up" },
   { href: "/test-model", label: "Test model", icon: "flask", section: "Try and tune" },
   { href: "/routing", label: "Search and vision", icon: "eye", section: "Try and tune" },
 ] as const;
@@ -48,7 +48,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     <div className="settings-content">
       <div className="settings-page">{children}</div>
       <footer className="settings-attribution">
-        <a href="https://opencodex.me/" target="_blank" rel="noreferrer">{translateInterface("OpenCodex · MIT")}</a>
+        <a href="https://opencodex.me/" target="_blank" rel="noreferrer">{translateInterface("OpenCodex, MIT licence")}</a>
         <a href={assetPath("/icons/brands/NOTICE.txt")} target="_blank" rel="noreferrer">{translateInterface("Icon licences")}</a>
       </footer>
     </div>
@@ -91,7 +91,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             <button className="icon-button" onClick={logout} aria-label={translateInterface("Sign out")} title={translateInterface("Sign out")}><Icon name="logout" /></button></div>
           <ThemeSelector />
           <div className="sidebar-links">
-            <a className="third-party-link" href="https://opencodex.me/" target="_blank" rel="noreferrer">{translateInterface("Powered by OpenCodex · MIT")}</a>
+            <a className="third-party-link" href="https://opencodex.me/" target="_blank" rel="noreferrer">{translateInterface("Powered by OpenCodex, MIT licence")}</a>
             <a className="third-party-link" href={assetPath("/icons/brands/NOTICE.txt")} target="_blank" rel="noreferrer">
               {translateInterface("Icon licences")}</a>
           </div>

@@ -20,6 +20,9 @@ function numberOrNull(value: unknown): number | null {
   return value === null || value === undefined ? null : Number(value);
 }
 
+/** Rows from before the type was recorded are chats. */
+const usageKind = sql<string>`coalesce(${schema.usageLogs.kind}, 'chat')`;
+
 function confidence(samples: number) {
   return samples >= 100 ? "high" : samples >= 20 ? "medium" : "low";
 }
@@ -36,7 +39,7 @@ async function aggregate(userId: string, since: Date, scope: SQL[] = [], exactRe
   // Exact authorized receipt lookup survives idle retirement/Session archive
   // without allowing an unbounded cross-owner history query.
   const where = and(eq(schema.usageLogs.userId, userId), ...(exactRequest ? [] : [gte(schema.usageLogs.createdAt, since)]), ...scope);
-  const [totals, daily, recent] = await Promise.all([
+  const [totals, daily, recent, jobs] = await Promise.all([
     db.select({
       requests: sql<number>`count(*)::int`,
       successful: sql<number>`count(*) filter (where ${schema.usageLogs.outcome} = 'success')::int`,
@@ -80,9 +83,23 @@ async function aggregate(userId: string, since: Date, scope: SQL[] = [], exactRe
       ttfbMs: schema.usageLogs.ttfbMs, tokensPerSecond: schema.usageLogs.tokensPerSecond,
       requestId: schema.usageLogs.requestId, upstreamErrorCode: schema.usageLogs.upstreamErrorCode,
       failureReceipt: schema.usageLogs.failureReceipt,
+      kind: usageKind, unit: schema.usageLogs.unit, quantity: schema.usageLogs.quantity,
       createdAt: schema.usageLogs.createdAt,
     }).from(schema.usageLogs).leftJoin(schema.providers, eq(schema.providers.id, schema.usageLogs.providerId))
       .where(where).orderBy(sql`${schema.usageLogs.createdAt} desc`).limit(50),
+    db.select({
+      kind: usageKind,
+      requests: sql<number>`count(*)::int`,
+      successful: sql<number>`count(*) filter (where ${schema.usageLogs.outcome} = 'success')::int`,
+      unit: sql<string | null>`max(${schema.usageLogs.unit})`,
+      quantity: sql<string | null>`sum(${schema.usageLogs.quantity})`,
+      // Requests that made something nobody gave the amount of.
+      unmeasured: sql<number>`count(*) filter (where ${schema.usageLogs.outcome} = 'success' and ${schema.usageLogs.quantity} is null)::int`,
+      inputTokens: sql<number>`coalesce(sum(${schema.usageLogs.inputTokens}), 0)`.mapWith(Number),
+      outputTokens: sql<number>`coalesce(sum(${schema.usageLogs.outputTokens}), 0)`.mapWith(Number),
+      totalCost: sql<string | null>`sum(${schema.usageLogs.costUsd})`,
+      knownCostSamples: sql<number>`count(${schema.usageLogs.costUsd})::int`,
+    }).from(schema.usageLogs).where(where).groupBy(usageKind).orderBy(sql`count(*) desc`),
   ]);
 
   const row = totals[0];
@@ -101,7 +118,8 @@ async function aggregate(userId: string, since: Date, scope: SQL[] = [], exactRe
     ttfb: { samples: row?.ttfbSamples || 0, p50: numberOrNull(row?.ttfbP50), p95: numberOrNull(row?.ttfbP95) },
     throughput: { samples: row?.throughputSamples || 0, avg: numberOrNull(row?.throughputAvg), p50: numberOrNull(row?.throughputP50) },
     daily: daily.map((d) => ({ ...d, cost: numberOrNull(d.cost), successRate: d.requests ? (d.successful / d.requests) * 100 : null })),
-    recent: recent.map((item) => ({ ...item, costUsd: numberOrNull(item.costUsd), tokensPerSecond: numberOrNull(item.tokensPerSecond) })),
+    recent: recent.map((item) => ({ ...item, costUsd: numberOrNull(item.costUsd), tokensPerSecond: numberOrNull(item.tokensPerSecond), quantity: numberOrNull(item.quantity) })),
+    jobs: jobs.map((job) => ({ ...job, unit: job.unit ?? "tokens", quantity: numberOrNull(job.quantity), totalCost: numberOrNull(job.totalCost) })),
   };
 }
 
@@ -132,6 +150,8 @@ async function usageFilters(c: any, userId: string): Promise<{ conditions: SQL[]
     const value = c.req.query(name)?.trim();
     if (value) { values[name] = value; conditions.push(eq(column, value)); }
   }
+  const kind = c.req.query("kind")?.trim();
+  if (kind) { values.kind = kind; conditions.push(eq(usageKind, kind)); }
   if (values.instance) {
     const [owned] = await db.select({ id: schema.instances.id }).from(schema.instances).where(and(eq(schema.instances.id, values.instance), eq(schema.instances.userId, userId))).limit(1);
     if (!owned) return { error: "Instance not found" };

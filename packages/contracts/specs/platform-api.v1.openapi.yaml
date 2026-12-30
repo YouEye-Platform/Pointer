@@ -503,6 +503,11 @@ components:
             appProviders:
               description: The /app-providers routes (absent on an older Pointer)
               const: "1"
+            modelKinds:
+              description: The kinds of models requests can ask for (absent on an older Pointer, which serves chat)
+              type: array
+              items:
+                $ref: "#/components/schemas/ModelKind"
           additionalProperties: false
         surfaces:
           type: object
@@ -553,7 +558,39 @@ components:
             type: string
         status:
           enum: [empty, degraded, available]
+        jobs:
+          $ref: "#/components/schemas/GroupJobs"
       additionalProperties: false
+    ModelKind:
+      description: What a model does. A reader leaves out a kind it does not know.
+      enum: [chat, image, speech, video, tts, embedding, rerank, decision]
+    GroupJobs:
+      description: >-
+        What an app connected to the group gets, per kind of model (absent on an older Pointer). Only models that can
+        answer now are here, in the group's order: the first is the one used. A kind without one is left out.
+      type: array
+      items:
+        type: object
+        required: [kind, models]
+        properties:
+          kind:
+            $ref: "#/components/schemas/ModelKind"
+          models:
+            type: array
+            minItems: 1
+            items:
+              type: object
+              required: [model, name, provider]
+              properties:
+                model:
+                  description: Exactly what a request sends as its model
+                  type: string
+                name:
+                  type: string
+                provider:
+                  type: string
+              additionalProperties: false
+        additionalProperties: false
     GroupList:
       type: object
       required: [contractVersion, items]
@@ -622,6 +659,8 @@ components:
         unavailableRouteCount:
           type: integer
           minimum: 0
+        jobs:
+          $ref: "#/components/schemas/GroupJobs"
         historical:
           type: boolean
       additionalProperties: false

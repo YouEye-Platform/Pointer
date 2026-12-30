@@ -7,15 +7,16 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api } from "@/lib/api";
-import { modelLabel } from "@pointer/contracts/model-label";
 import { ProviderOperations } from "./ProviderOperations";
 import { ProviderSettings } from "./ProviderSettings";
 import { ProviderModelControls } from "./ProviderModelControls";
+import { Arrived, ChooseDefaultsModal, ProviderModels, readConnection, type Connection } from "./ProviderModels";
 import { ProviderAccounts } from "./ProviderAccounts";
 import { AddFromFile, SaveAsFile } from "./ProviderFile";
 import { IconAvatar } from "@/components/IconAvatar";
 import { Modal } from "@/components/Modal";
 import { inventory, type Preset, type Inventory } from "@/lib/provider-inventory";
+import { jumpTo } from "@/lib/jump";
 import { keyPageLink, webLink } from "@/lib/web-link";
 import { connectionFix, connectionTone } from "@/lib/provider-state";
 import { Banner, EmptyState, Icon, PageHeader, Section, StateWord } from "./ui";
@@ -33,6 +34,9 @@ const wayOf = (preset: Preset) => preset.auth === "oauth" ? "Signed-in account" 
 
 /** API-key providers most households start with; the rest are one press away. */
 const COMMON_KEY_PROVIDERS = new Set(["openai-apikey", "anthropic-apikey", "google", "mistral", "openrouter", "deepseek", "groq", "azure-openai"]);
+
+/** A provider that was just connected from another page: its own page says what it brought. */
+let justConnected: string | null = null;
 
 /** Providers grouped by how they connect, as a compact list of names; each one opens its page. */
 function ProviderChoices({ presets, connected, query, onChoose, onAddFile }: { presets: Preset[]; connected: (preset: Preset) => boolean; query: string; onChoose?: () => void; onAddFile?: () => void }) {
@@ -64,10 +68,24 @@ function ProviderChoices({ presets, connected, query, onChoose, onAddFile }: { p
   })}</div>;
 }
 
+/** What is wrong with a connection, and what that means for the apps. */
+function attentionTitle(translateInterface: (text: string, values?: Record<string, string>) => string, provider: string, label?: string) {
+  return label === "Sign-in required" ? translateInterface("Sign in again to use {provider}", { provider })
+    : label === "Key refused" ? translateInterface("{provider} refuses its key", { provider })
+    : label === "Out of credit" ? translateInterface("{provider} is out of credit", { provider })
+    : translateInterface("{provider} needs attention", { provider });
+}
+function attentionText(translateInterface: (text: string) => string, label?: string) {
+  return label === "Key refused" ? translateInterface("Your apps get no answers from it until you add a key that works. Requests use the next model in their group.")
+    : label === "Out of credit" ? translateInterface("Add credit on the provider's website. This message goes away with its next answer. Until then, requests use the next model in their group.")
+    : translateInterface("Its models are unavailable to your apps until then. Requests use the next model in their group.");
+}
+
 export function Providers() {
   const translateInterface = usePointerTranslations();
   const number = (value: number) => new Intl.NumberFormat(translateInterface.locale).format(value);
 
+  const router = useRouter();
   const [data, setData] = useState<Inventory | null>(null);
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
@@ -90,9 +108,10 @@ export function Providers() {
   const configured = data?.presets.filter(row => row.id !== "custom" && connected(row)?.connection?.setup) ?? [];
   const choices = configured.filter(row => `${row.label} ${row.id}`.toLowerCase().includes(search.toLowerCase()))
     .sort((a, b) => a.label.localeCompare(b.label));
-  const attention = configured.filter(row => connectionTone(connected(row)?.connection?.label) === "warning");
+  const labelOf = (preset: Preset) => connected(preset)?.connection?.label;
+  const attention = configured.filter(row => connectionTone(labelOf(row)) === "warning");
   const first = attention[0];
-  const firstFix = first ? connectionFix(connected(first)?.connection?.label) : undefined;
+  const firstFix = first ? connectionFix(labelOf(first)) : undefined;
   const openAdd = () => { setAddSearch(""); setAdding(true); };
   const openFile = () => { setAdding(false); setNotice(""); setFromFile(true); };
   const reload = () => void load().catch(() => setError(translateInterface("The request could not finish. Try again.")));
@@ -103,9 +122,9 @@ export function Providers() {
         <button type="button" className="btn-primary" disabled={!data} onClick={openAdd}><Icon name="plus" size={16} />{translateInterface("Add a provider")}</button></>} />
     {error && <div className="notice danger" role="alert"><Icon name="fail" /><div>{error}{!data && <button type="button" className="btn-sm" onClick={() => void load().catch(() => setError(translateInterface("The request could not finish. Try again.")))}>{translateInterface("Retry loading providers")}</button>}</div></div>}
     {notice && <div className="notice success" role="status"><Icon name="ok" /><div>{notice}</div></div>}
-    {first && <Banner title={attention.length > 1 ? translateInterface("Some providers need attention") : connected(first)?.connection?.label === "Sign-in required" ? translateInterface("Sign in again to use {provider}", {provider: first.label}) : translateInterface("{provider} needs attention", {provider: first.label})}
+    {first && <Banner title={attention.length > 1 ? translateInterface("Some providers need attention") : attentionTitle(translateInterface, first.label, labelOf(first))}
       actions={<Link className="btn btn-primary" href={`/providers/${encodeURIComponent(first.id)}`}>{firstFix ? attention.length > 1 ? translateInterface("{action}: {provider}", {action: translateInterface(firstFix), provider: first.label}) : translateInterface(firstFix) : translateInterface("Open {provider}", {provider: first.label})}</Link>}>
-      <p>{attention.length > 1 || connected(first)?.connection?.label !== "Sign-in required" ? translateInterface("{providers}: sign in again or add a key. Their models are unavailable until then.", {providers: attention.map(row => row.label).join(", ")}) : translateInterface("Its models are unavailable to your apps until then. Requests use the next model in their group.")}</p>
+      <p>{attention.length > 1 ? translateInterface("{providers}: open each one to see what it needs. Until then, requests use the next model in their group.", {providers: attention.map(row => row.label).join(", ")}) : attentionText(translateInterface, labelOf(first))}</p>
     </Banner>}
 
     {!data ? !error && <CardsSkeleton label={translateInterface("Loading providers")} count={3} className="stack" />
@@ -139,7 +158,9 @@ export function Providers() {
       </div>
     </Modal>}
     {fromFile && data && <AddFromFile existing={new Set(data.providers.map(row => row.name))} onClose={() => { setFromFile(false); reload(); }}
-      onAdded={count => { setFromFile(false); setNotice(translateInterface("{count} providers added from the file. Add their models to groups to use them in your apps.", {count})); reload(); }} />}
+      onAdded={(count, added) => { setFromFile(false);
+        // One provider: its own page says what it brought.
+        if (added.length === 1) { justConnected = added[0]!; router.push(`/providers/${encodeURIComponent(added[0]!)}`); return; } setNotice(translateInterface("{count} providers added from the file. Add their models to groups to use them in your apps.", {count})); reload(); }} />}
   </div>;
 }
 
@@ -153,8 +174,9 @@ export function ProviderDetail({ id }: { id: string }) {
   const [key, setKey] = useState(""); const [label, setLabel] = useState(""); const [name, setName] = useState("");
   const [endpoint, setEndpoint] = useState(""); const [adapter, setAdapter] = useState("openai-chat");
   const [privateNetwork, setPrivateNetwork] = useState(false); const [videoJobs, setVideoJobs] = useState(false);
-  const [flow, setFlow] = useState<Login | null>(null); const [code, setCode] = useState(""); const [search, setSearch] = useState("");
+  const [flow, setFlow] = useState<Login | null>(null); const [code, setCode] = useState("");
   const [saving, setSaving] = useState(false);
+  const [connection, setConnection] = useState<Connection | null>(); const [arrived, setArrived] = useState(false); const [choosing, setChoosing] = useState(false);
   const preset = data?.presets.find(row => row.id === id);
   const provider = preset ? providerName(preset) : id;
   const current = data?.providers.find(row => row.name === provider);
@@ -165,13 +187,17 @@ export function ProviderDetail({ id }: { id: string }) {
     setError(""); const next = await inventory(); setData(next);
     const chosen = next.presets.find(row => row.id === id);
     if (!chosen) return;
+    // Without it the engine's own list is shown, as chat models.
+    setConnection(await readConnection(providerName(chosen)).catch(() => null));
+    if (justConnected === providerName(chosen)) { justConnected = null; setArrived(true); }
     setRevision(value => value + 1);
   }, [id]);
   useEffect(() => { void load().catch(() => setError(translateInterface("The request could not finish. Try again."))); }, [load, translateInterface]);
   useEffect(() => { setEndpoint(current?.baseUrl || preset?.baseUrl || ""); setAdapter(current?.adapter || preset?.adapter || "openai-chat"); }, [current?.baseUrl, current?.adapter, preset?.baseUrl, preset?.adapter]);
-  const refresh = useCallback(async () => {
+  /** `first`: the provider was only just connected; what it brought is said in its own banner. */
+  const refresh = useCallback(async (first?: boolean) => {
     const result = await api.post<{ models: number; catalogWarning?: string }>("/api/connections/sync", {});
-    setNotice(result.catalogWarning ? translateInterface("Models refreshed with a catalog warning: {details}", {details: result.catalogWarning}) : translateInterface("Models refreshed. Add them to groups to use them in your apps."));
+    setNotice(result.catalogWarning ? translateInterface("Models refreshed with a catalog warning: {details}", {details: result.catalogWarning}) : first === true ? "" : translateInterface("Models refreshed. Add them to groups to use them in your apps."));
     await load();
   }, [load, translateInterface]);
   async function perform(action: string, task: () => Promise<void>) {
@@ -179,6 +205,7 @@ export function ProviderDetail({ id }: { id: string }) {
     setBusy(action); setError(""); setNotice("");
     try { await task(); } catch { setError(translateInterface("The request could not finish. Try again.")); } finally { setBusy(""); }
   }
+  const connectedBefore = Boolean(current);
   useEffect(() => {
     if (!flow) return;
     let cancelled = false; let timer: ReturnType<typeof setTimeout>;
@@ -189,12 +216,12 @@ export function ProviderDetail({ id }: { id: string }) {
         if (status.error || ["error", "expired", "cancelled"].includes(status.status || "")) {
           setError(translateInterface("Sign-in expired. Start again to continue.")); setFlow(null); return;
         }
-        if (status.done || status.status === "done") { setFlow(null); await refresh(); return; }
+        if (status.done || status.status === "done") { setFlow(null); if (!connectedBefore) justConnected = provider; await refresh(!connectedBefore); return; }
       } catch { if (!cancelled) setError(translateInterface("The request could not finish. Try again.")); }
       if (!cancelled) timer = setTimeout(poll, 2500);
     };
     void poll(); return () => { cancelled = true; clearTimeout(timer); };
-  }, [flow, provider, refresh]);
+  }, [flow, provider, refresh, connectedBefore, translateInterface]);
   async function connectKey(event: React.FormEvent) {
     event.preventDefault();
     await perform("save", async () => {
@@ -211,7 +238,9 @@ export function ProviderDetail({ id }: { id: string }) {
           ...(id === "custom" && videoJobs ? { videoApi: "openai" } : {}),
         } });
       }
-      setKey(""); setLabel(""); await refresh();
+      setKey(""); setLabel("");
+      if (!current) justConnected = target;
+      await refresh(!current);
       if (id === "custom") router.push(`/providers/${encodeURIComponent(target)}`);
     });
   }
@@ -219,7 +248,6 @@ export function ProviderDetail({ id }: { id: string }) {
     setFlow(await api.post<Login>("/api/connections/oauth/login", { provider, addAccount: true, openBrowser: false }));
   });
   const allModels = data?.models.filter(row => row.provider === provider) ?? [];
-  const models = allModels.filter(row => `${modelLabel(row)} ${row.id}`.toLowerCase().includes(search.toLowerCase()));
   const stateLabel = current?.connection?.setup ? current.connection.label : undefined;
   const fix = connectionFix(stateLabel);
   const keyOptional = Boolean(preset?.keyOptional || auth === "local" || id === "custom");
@@ -272,18 +300,23 @@ export function ProviderDetail({ id }: { id: string }) {
     <PageHeader back={{ href: "/providers", label: translateInterface("Providers") }} title={preset?.label || id}
       leading={preset && <IconAvatar iconKey={fromApp ? undefined : preset.id} src={fromApp?.icon} name={preset.label} size={40} />}
       meta={stateLabel ? <StateWord tone={connectionTone(stateLabel)}>{translateInterface(stateLabel)}</StateWord> : data && preset ? <StateWord icon="plug">{translateInterface("Not connected")}</StateWord> : undefined}
-      description={!data || !preset ? undefined : current ? translateInterface("{way}, {count} discovered models", {way: fromApp ? translateInterface("From the {app} app", {app: fromApp.name}) : translateInterface(wayOf(preset)), count: allModels.length}) : undefined}
+      description={!data || !preset ? undefined : current ? translateInterface("{way}, {count} discovered models", {way: fromApp ? translateInterface("From the {app} app", {app: fromApp.name}) : translateInterface(wayOf(preset)), count: connection?.models.length || allModels.length}) : undefined}
       actions={current && <>
         {current.custom && <button type="button" disabled={Boolean(busy)} onClick={() => setSaving(true)}><Icon name="download" size={16} />{translateInterface("Save as a file")}</button>}
-        <button type="button" disabled={Boolean(busy) || !data} onClick={() => void perform("refresh", refresh)}><Icon name="refresh" size={16} />{busy === "refresh" ? translateInterface("Refreshing models…") : translateInterface("Refresh models")}</button>
+        <button type="button" disabled={Boolean(busy) || !data} onClick={() => void perform("refresh", () => refresh())}><Icon name="refresh" size={16} />{busy === "refresh" ? translateInterface("Refreshing models…") : translateInterface("Refresh models")}</button>
       </>} />
     {saving && current && <SaveAsFile name={current.name} label={preset?.label || current.name} hasKey={current.hasApiKey} hasHeaders={Boolean(current.hasHeaders)} onClose={() => setSaving(false)} />}
     {error && <div className="notice danger" role="alert"><Icon name="fail" /><div>{error}{!data && <button type="button" className="btn-sm" onClick={() => void load().catch(() => setError(translateInterface("The request could not finish. Try again.")))}>{translateInterface("Retry loading provider")}</button>}</div></div>}
     {notice && <div className="notice success" role="status"><Icon name="ok" /><div>{notice}</div></div>}
-    {current && fix && preset && <Banner title={stateLabel === "Sign-in required" ? translateInterface("Sign in again to use {provider}", {provider: preset.label}) : translateInterface("{provider} needs attention", {provider: preset.label})}
-      actions={<a className="btn btn-primary" href="#accounts">{translateInterface(fix)}</a>}>
-      <p>{translateInterface("Its models are unavailable to your apps until then. Requests use the next model in their group.")}</p>
+    {current && preset && connectionTone(stateLabel) === "warning" && <Banner title={attentionTitle(translateInterface, preset.label, stateLabel)}
+      actions={stateLabel === "Out of credit" ? keyPageLink(preset.dashboardUrl) && <a className="btn btn-primary" href={keyPageLink(preset.dashboardUrl)} target="_blank" rel="noreferrer"><Icon name="ext" size={16} />{translateInterface("Open the provider's website")}</a>
+        : fix && <button type="button" className="btn-primary" onClick={event => jumpTo(event, "accounts", fix === "Add a key" ? "add-another" : undefined)}>{translateInterface(fix)}</button>}>
+      <p>{attentionText(translateInterface, stateLabel)}</p>
     </Banner>}
+    {arrived && current && preset && connection !== undefined && <div role="status"><Arrived name={preset.label} models={connection?.models.length ? connection.models : allModels.map(() => ({ kinds: ["chat"] }))} onChoose={connection?.models.length ? () => setChoosing(true) : undefined} onDismiss={() => setArrived(false)} /></div>}
+    {choosing && preset && connection && <ChooseDefaultsModal name={preset.label} connection={connection} onClose={() => setChoosing(false)} onSaved={(group, count) => {
+      setChoosing(false); setArrived(false); setNotice(translateInterface("{count} defaults saved in {group}.", { count, group: group.name }));
+    }} />}
     {!data ? !error && <div className="loading-skeleton"><FormSkeleton label={translateInterface("Loading provider accounts")} fields={2} /><FormSkeleton label={translateInterface("Loading provider settings")} /></div>
       : !preset ? <EmptyState icon="plug" title={translateInterface("Provider not found")} actions={<Link className="btn btn-primary" href="/providers">{translateInterface("Open providers")}</Link>}><p>{translateInterface("Provider not found. Choose a provider or add a custom endpoint.")}</p></EmptyState>
       : <>
@@ -293,26 +326,22 @@ export function ProviderDetail({ id }: { id: string }) {
           {fromApp.state === "stopped" && <p><StateWord>{translateInterface("The app is stopped")}</StateWord> <span className="help">{translateInterface("Its models are unavailable until the app runs again.")}</span></p>}
         </Section>}
         {(current || signIn) && !fromApp && <Section id="accounts" title={!current ? translateInterface("Connect {provider}", {provider: preset.label}) : signIn ? translateInterface("Accounts") : translateInterface("Keys")} description={!current ? translateInterface("Sign in with an account you already have. Your apps can then use its models.") : signIn ? translateInterface("Signed-in accounts Pointer may use for this provider. With more than one, Pointer moves to the next when one runs out of quota.") : translateInterface("Keys Pointer may use for this provider. With more than one, Pointer moves to the next when one runs out of quota.")}>
-          <ProviderAccounts provider={provider} auth={auth} configured={Boolean(current)} revision={revision} onChanged={refresh} onReauthenticate={account => {
+          <ProviderAccounts provider={provider} auth={auth} configured={Boolean(current)} revision={revision} onChanged={() => refresh()} onReauthenticate={account => {
             void perform("login", async () => {
               setFlow(await api.post<Login>("/api/connections/oauth/login", { provider, accountId: account.id, reauth: true, addAccount: true, openBrowser: false }));
             });
           }} />
           {current && !flow
-            ? <details className="disclosure add-another"><summary><Icon name="plus" size={16} />{signIn ? translateInterface("Add another account") : translateInterface("Add another key")}</summary>
+            ? <details id="add-another" className="disclosure add-another"><summary><Icon name="plus" size={16} />{signIn ? translateInterface("Add another account") : translateInterface("Add another key")}</summary>
                 <div className="disclosure-body">{signIn && <p className="help">{translateInterface("Sign in with a second account to share the load.")}</p>}{signIn ? signInFlow : keyForm}</div></details>
             : signIn ? signInFlow : keyForm}
         </Section>}
-        {current && <ProviderOperations name={provider} disabled={fromApp ? fromApp.paused : current.disabled === true} onChanged={refresh} />}
-        {current && !(fromApp?.state === "stopped") && <Section id="models" title={translateInterface("Models")} description={translateInterface("All discovered models are available to add to groups. Your apps can only use models in their assigned group.")} actions={<Link className="btn btn-quiet" href="/models">{translateInterface("Open model catalog")}</Link>}>
-          {allModels.length > 8 && <div className="search-input"><Icon name="search" /><label className="sr-only" htmlFor="provider-model-search">{translateInterface("Find a model")}</label><input id="provider-model-search" type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder={translateInterface("Find a model")} /></div>}
-          {models.length === 0 ? <EmptyState icon="box" title={current ? translateInterface("No models found") : translateInterface("No models yet")}><p>{current ? translateInterface("No models found. Refresh models or check this provider's account.") : translateInterface("Connect an account to discover its models.")}</p></EmptyState> :
-            <ul className="list model-rows">{models.map(row => <li key={row.namespaced}><div className="list-row no-lead"><span className="row-main"><strong>{modelLabel(row)}</strong><span className="row-sub mono">{row.id}</span></span></div></li>)}</ul>}
-        </Section>}
+        {current && <ProviderOperations name={provider} disabled={fromApp ? fromApp.paused : current.disabled === true} onChanged={() => refresh()} />}
+        {current && !(fromApp?.state === "stopped") && <ProviderModels connection={connection} engineModels={allModels} onChanged={load} onChooseDefaults={() => setChoosing(true)} />}
         {current && !fromApp && <Section id="advanced" title={translateInterface("Advanced")} description={translateInterface("Per-model settings for this provider. Most households never need them.")}>
           <div className="panels">
-            <ProviderSettings name={provider} models={allModels} onChanged={refresh} />
-            <ProviderModelControls key={provider} name={provider} models={allModels} onChanged={refresh} />
+            <ProviderSettings name={provider} models={allModels} onChanged={() => refresh()} />
+            <ProviderModelControls key={provider} name={provider} models={allModels} onChanged={() => refresh()} />
           </div>
         </Section>}
       </>}

@@ -252,6 +252,17 @@ export async function removeUnofferedConnections(engine: EngineProcess): Promise
   return removed;
 }
 
+/** Ask an engine to read a provider's models now: it keeps a list for minutes. True when the engine has read them (or never does). */
+export async function refreshEngineModels(engine: EngineProcess, name: string): Promise<boolean> {
+  const response = await engine.management("/api/model-discovery/refresh", { method: "POST",
+    headers: { "content-type": "application/json" }, body: JSON.stringify({ provider: name }) });
+  if (!response.ok) { await response.body?.cancel(); return false; }
+  // The engine answers 200 for a read that failed as well, also while it waits 30 s after a failure. A record with
+  // its own fixed list has nothing to read (`applicable: false`).
+  const answer = await response.json() as { applicable?: unknown; discovery?: { status?: unknown } } | null;
+  return answer?.applicable === false || answer?.discovery?.status === "ok";
+}
+
 /** Whether each engine provider row can serve models now (the rule in `connectionUsable`). */
 export async function usableConnections(engine: EngineProcess, rows: readonly EngineProvider[], offer: EngineOffer): Promise<Map<string, boolean>> {
   const usable = new Map<string, boolean>();

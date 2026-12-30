@@ -24,8 +24,12 @@ export async function ownerAppProviders(owner: string) {
   return new Map(rows.map(({ engineName, name, icon, state, paused }) => [engineName, { name, icon, state, paused }]));
 }
 
-/** Catalog and group routes use the owner's provider IDs. A stopped or paused app keeps its icon. */
-export async function ownerAppProviderIcons(owner: string) {
+/** How the owner's app providers are shown: icons by provider ID, which catalog and group routes use, and the
+ *  apps' names by engine name ("app-ollama" is "Ollama"). A stopped or paused app keeps both. */
+export async function ownerAppProviderLooks(owner: string) {
   const rows = await ownerAppRows(owner);
-  return new Map(rows.flatMap(({ providerId, icon }) => providerId && icon ? [[providerId, icon] as const] : []));
+  return {
+    icons: new Map(rows.flatMap(({ providerId, icon }) => providerId && icon ? [[providerId, icon] as const] : [])),
+    names: new Map(rows.map(({ engineName, name }) => [engineName, name] as const)),
+  };
 }

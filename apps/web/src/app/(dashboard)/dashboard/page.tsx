@@ -8,15 +8,17 @@ import { CardsSkeleton, TableSkeleton } from "@/components/LoadingSkeleton";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { RecentActivity } from "@/components/RecentActivity";
-import type { StatsResponse } from "@/lib/stats";
+import { usageAmount, type StatsResponse } from "@/lib/stats";
+import { JOB_ORDER, type ModelKind } from "@/lib/model-kind";
+import { useModelKindLabel } from "@/components/ModelKindBadge";
 import { connectionFix, connectionTone } from "@/lib/provider-state";
 import { Banner, Confidence, EmptyState, Icon, PageHeader, Section, Stat, Stats, StateWord } from "@/components/ui";
 import { useProviderLabel } from "@/lib/provider-names";
 import { OUTCOMES, outcomeWords, sourceWord, usageProvider } from "@/lib/usage-words";
 import { axisTicks, countAxis, fillDays } from "@/lib/chart";
 
-const ENTITY_LABELS: Record<string, string> = {model: "Model", provider: "Provider", instance: "Instance", key: "Key", source: "Source", outcome: "Outcome"};
-const GROUP_TITLES: Record<string, string> = {model: "Usage by model", provider: "Usage by provider", instance: "Usage by instance", key: "Usage by key", source: "Usage by source", outcome: "Usage by outcome"};
+const ENTITY_LABELS: Record<string, string> = {model: "Model", provider: "Provider", instance: "App", key: "Key", source: "Source", outcome: "Outcome"};
+const GROUP_TITLES: Record<string, string> = {model: "Usage by model", provider: "Usage by provider", instance: "Usage by app", key: "Usage by key", source: "Usage by source", outcome: "Usage by outcome"};
 const PERIODS = [1, 7, 30, 90];
 
 type Breakdown = { group: string; items: Array<{ id: string | null; label: string | null; requests: number; inputTokens: number; outputTokens: number; totalCost: number | null; avgLatency: number | null; avgTtfb: number | null; successRate: number | null }> };
@@ -33,6 +35,8 @@ export default function OverviewPage() {
   const [days, setDays] = useState(30);
   const [source, setSource] = useState("");
   const [outcome, setOutcome] = useState("");
+  const [kind, setKind] = useState<ModelKind | "">("");
+  const kindLabel = useModelKindLabel();
   const [entity, setEntity] = useState("model");
   const [entityId, setEntityId] = useState("");
   const [group, setGroup] = useState("model");
@@ -47,6 +51,7 @@ export default function OverviewPage() {
     const params = new URLSearchParams({ days: String(days) });
     if (source) params.set("source", source);
     if (outcome) params.set("outcome", outcome);
+    if (kind) params.set("kind", kind);
     if (entityId.trim()) params.set(entity, entityId.trim());
     const breakdownParams = new URLSearchParams(params); breakdownParams.set("group", group);
     setError("");
@@ -55,7 +60,7 @@ export default function OverviewPage() {
       .catch(() => { if (current) { setError(translateInterface("Failed to load overview")); setStats(null); setBreakdown(null); } })
       .finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
-  }, [days, source, outcome, entity, entityId, group]);
+  }, [days, source, outcome, kind, entity, entityId, group]);
 
   const configured = connections?.providers.filter(provider => provider.connection?.setup) ?? [];
   const attention = configured.filter(provider => connectionTone(provider.connection?.label) === "warning");
@@ -63,8 +68,8 @@ export default function OverviewPage() {
   const knownProviderLabel = useProviderLabel();
   const providerLabel = (name: string) => presetOf(name)?.label || knownProviderLabel(name);
   const providerHref = (name: string) => `/providers/${encodeURIComponent(presetOf(name)?.id || name)}`;
-  const activeFilters = [source, outcome, entityId.trim()].filter(Boolean).length;
-  const clearFilters = () => { setSource(""); setOutcome(""); setEntityId(""); };
+  const activeFilters = [source, outcome, kind, entityId.trim()].filter(Boolean).length;
+  const clearFilters = () => { setSource(""); setOutcome(""); setKind(""); setEntityId(""); };
   /** A breakdown row sets the filter to itself: its exact id (a provider's is an opaque row id no screen
    *  shows), or the source or outcome it stands for. */
   const filterTo = (by: string, id: string) => {
@@ -87,7 +92,7 @@ export default function OverviewPage() {
       const who = usageProvider(row.id, row.label);
       return "name" in who ? providerLabel(who.name) : translateInterface(who.text);
     }
-    if (by === "instance") return row.label ?? translateInterface("Removed instance");
+    if (by === "instance") return row.label ?? translateInterface("Removed app");
     if (by === "key") return row.label ?? translateInterface("Removed key");
     return row.label ?? <span className="mono">{row.id}</span>;
   };
@@ -134,7 +139,7 @@ export default function OverviewPage() {
         <ol className="steps">
           <li><strong>{translateInterface("Connect a provider")}</strong><span>{translateInterface("Sign in to an AI service, add its key, or point to a model on your network.")}</span></li>
           <li><strong>{translateInterface("Choose models for a group")}</strong><span>{translateInterface("A group lists the models an app may use, best first.")}</span></li>
-          <li><strong>{translateInterface("Apps use their group")}</strong><span>{translateInterface("Each app gets an instance with its own key and group.")}</span></li>
+          <li><strong>{translateInterface("Apps use their group")}</strong><span>{translateInterface("Each app has its own key and its own group of models.")}</span></li>
         </ol>
       </div>
     </section>}
@@ -148,7 +153,7 @@ export default function OverviewPage() {
         {stats.totals.requests === 0
           ? activeFilters
             ? <EmptyState icon="search" title={translateInterface("No matching requests")} actions={<button type="button" onClick={clearFilters}>{translateInterface("Clear filters")}</button>}><p>{translateInterface("Nothing in this period matches the filters below.")}</p></EmptyState>
-            : <EmptyState icon="chart" title={translateInterface("No requests in this period")} actions={<><Link className="btn btn-primary" href="/test-model">{translateInterface("Test a model")}</Link><Link className="btn" href="/instances">{translateInterface("Instances and keys")}</Link></>}><p>{translateInterface("Apps send requests with their instance key. Test a model to send the first one.")}</p></EmptyState>
+            : <EmptyState icon="chart" title={translateInterface("No requests in this period")} actions={<><Link className="btn btn-primary" href="/test-model">{translateInterface("Test a model")}</Link><Link className="btn" href="/instances">{translateInterface("Apps and keys")}</Link></>}><p>{translateInterface("Apps send their requests here. Test a model to send the first one.")}</p></EmptyState>
           : <Stats label={translateInterface("Usage summary")}>
               <Stat label={translateInterface("Requests")} value={format.number(stats.totals.requests)} note={<Confidence level={stats.sample.confidence} />} />
               <Stat label={translateInterface("Success rate")} value={metric(stats.totals.successRate, "%")} note={translateInterface("{count} errors", {count: stats.totals.errors})} />
@@ -201,6 +206,21 @@ export default function OverviewPage() {
           </aside>
         </section>;
       })()}
+
+      {stats.jobs?.some(job => job.kind !== "chat") && <Section id="types" title={translateInterface("Usage by type")} description={translateInterface("Every type counts in its own unit.")}>
+        <div className="table-wrap"><table className="data stack"><thead><tr><th>{translateInterface("Type")}</th><th className="r">{translateInterface("Requests")}</th><th className="r">{translateInterface("Success")}</th><th className="r">{translateInterface("Amount")}</th><th className="r">{translateInterface("Cost")}</th></tr></thead>
+          <tbody>{[...stats.jobs].sort((a, b) => JOB_ORDER.indexOf(a.kind) - JOB_ORDER.indexOf(b.kind)).map(job => {
+            const unpriced = job.totalCost == null ? 0 : job.requests - job.knownCostSamples;
+            const unmeasured = job.unit === "tokens" || job.quantity == null ? 0 : job.unmeasured;
+            return <tr key={job.kind}>
+              <td className="lead"><button type="button" className="btn-quiet btn-sm row-filter" title={translateInterface("Show only these requests")} onClick={() => setKind(job.kind)}>{kindLabel(job.kind)}</button></td>
+              <td className="r" data-label={translateInterface("Requests")}>{format.number(job.requests)}</td>
+              <td className="r" data-label={translateInterface("Success")}>{metric(job.requests ? job.successful / job.requests * 100 : null, "%")}</td>
+              <td className="r" data-label={translateInterface("Amount")}><span className="cell-main">{job.unit === "tokens" ? job.kind === "embedding" ? translateInterface("{count} tokens", { count: job.inputTokens }) : translateInterface("{input} in, {output} out", { input: format.tokens(job.inputTokens), output: format.tokens(job.outputTokens) }) : usageAmount(job.unit, job.quantity ?? (job.successful ? null : 0), format, translateInterface)}{unmeasured > 0 && <small>{translateInterface("Unknown for {count}", { count: unmeasured })}</small>}</span></td>
+              <td className="r" data-label={translateInterface("Cost")}><span className="cell-main">{format.cost(job.totalCost)}{unpriced > 0 && <small>{translateInterface("Unknown for {count}", { count: unpriced })}</small>}</span></td>
+            </tr>;
+          })}</tbody></table></div>
+      </Section>}
     </>}
 
     {connections && configured.length > 0 && <Section id="providers" title={translateInterface("Providers")} actions={<Link className="btn btn-quiet" href="/providers">{translateInterface("Manage providers")}</Link>}>
@@ -224,6 +244,7 @@ export default function OverviewPage() {
       <Section id="breakdown" title={translateInterface(GROUP_TITLES[breakdown?.group ?? group] ?? "Usage")}>
         <div className="toolbar" role="group" aria-label={translateInterface("Filter and group")}>
           <label className="filter"><span>{translateInterface("Group by")}</span><select id="usage-group" value={group} onChange={(event) => setGroup(event.target.value)}>{["model","provider","instance","key","source","outcome"].map((value) => <option key={value} value={value}>{translateInterface(ENTITY_LABELS[value] ?? value)}</option>)}</select></label>
+          <label className="filter"><span>{translateInterface("Type")}</span><select value={kind} onChange={(event) => setKind(event.target.value as ModelKind | "")}><option value="">{translateInterface("All")}</option>{JOB_ORDER.map(value => <option key={value} value={value}>{kindLabel(value)}</option>)}</select></label>
           <label className="filter"><span>{translateInterface("Source")}</span><select value={source} onChange={(event) => setSource(event.target.value)}><option value="">{translateInterface("All")}</option><option value="proxy">{translateInterface("Apps")}</option><option value="test">{translateInterface("Tests")}</option></select></label>
           <label className="filter"><span>{translateInterface("Outcome")}</span><select value={outcome} onChange={(event) => setOutcome(event.target.value)}><option value="">{translateInterface("All")}</option>{Object.entries(OUTCOMES).map(([code, words]) => <option key={code} value={code}>{translateInterface(words.text)}</option>)}</select></label>
           <div className="filter"><label className="sr-only" htmlFor="usage-entity">{translateInterface("Entity")}</label><select id="usage-entity" value={entity} onChange={(event) => setEntity(event.target.value)}>{["model","provider","instance","key"].map((value) => <option key={value} value={value}>{translateInterface(ENTITY_LABELS[value] ?? value)}</option>)}</select>
@@ -231,7 +252,7 @@ export default function OverviewPage() {
           {activeFilters > 0 && <button type="button" className="btn-quiet" onClick={clearFilters}><Icon name="x" size={16} />{translateInterface("Clear filters")}</button>}
         </div>
         {breakdown && <div className="table-wrap"><table className="data stack"><thead><tr><th>{translateInterface(ENTITY_LABELS[breakdown.group] ?? "Name")}</th><th className="r">{translateInterface("Requests")}</th><th className="r">{translateInterface("Success")}</th><th className="r">{translateInterface("Tokens in / out")}</th><th className="r">{translateInterface("Cost")}</th><th className="r">{translateInterface("Latency / TTFB")}</th></tr></thead>
-          <tbody>{breakdown.items.length ? breakdown.items.map((row) => <tr key={row.id || "none"}><td className="lead">{row.id ? <button type="button" className="btn-quiet btn-sm row-filter" title={translateInterface("Show only these requests")} onClick={() => filterTo(breakdown.group, row.id!)}>{usageName(breakdown.group, row)}</button> : usageName(breakdown.group, row)}</td><td className="r" data-label={translateInterface("Requests")}>{format.number(row.requests)}</td><td className="r" data-label={translateInterface("Success")}>{metric(row.successRate, "%")}</td><td className="r" data-label={translateInterface("Tokens in / out")}>{format.tokens(row.inputTokens)} / {format.tokens(row.outputTokens)}</td><td className="r" data-label={translateInterface("Cost")}>{format.cost(row.totalCost)}</td><td className="r" data-label={translateInterface("Latency / TTFB")}>{metric(row.avgLatency)} / {metric(row.avgTtfb, " ms")}</td></tr>)
+          <tbody>{breakdown.items.length ? breakdown.items.map((row) => <tr key={row.id || "none"}><td className="lead">{row.id ? <button type="button" className="btn-quiet btn-sm row-filter" title={translateInterface("Show only these requests")} onClick={() => filterTo(breakdown.group, row.id!)}>{usageName(breakdown.group, row)}</button> : usageName(breakdown.group, row)}</td><td className="r" data-label={translateInterface("Requests")}>{format.number(row.requests)}</td><td className="r" data-label={translateInterface("Success")}>{metric(row.successRate, "%")}</td><td className="r" data-label={translateInterface("Tokens in / out")}>{row.inputTokens || row.outputTokens ? `${format.tokens(row.inputTokens)} / ${format.tokens(row.outputTokens)}` : "–"}</td><td className="r" data-label={translateInterface("Cost")}>{format.cost(row.totalCost)}</td><td className="r" data-label={translateInterface("Latency / TTFB")}>{metric(row.avgLatency)} / {metric(row.avgTtfb, " ms")}</td></tr>)
             : <tr><td colSpan={6} className="muted">{translateInterface("No matching usage.")}</td></tr>}</tbody></table></div>}
       </Section>
       {stats.recent.length > 0 && <Section id="recent" title={translateInterface("Recent requests")}><RecentActivity rows={stats.recent} /></Section>}

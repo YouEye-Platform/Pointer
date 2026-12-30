@@ -12,6 +12,7 @@ import { db, schema } from "../db";
 import { hashApiKey } from "../middleware/api-key";
 import type { ManagementPrincipal } from "../middleware/auth";
 import { decrypt, encrypt } from "./encryption";
+import { groupJobModels } from "./group-job-models";
 import { liveGroupEntries } from "./live-entries";
 import { auditManagementAction } from "./management-audit";
 import {
@@ -449,6 +450,7 @@ export async function installationView(
         .where(eq(schema.modelGroupEntries.groupId, group.id))
     : [];
   const live = await liveGroupEntries(ownerUserId, group ? [group.id] : []);
+  const jobs = await groupJobModels(ownerUserId, group ? [group.id] : [], live);
   const enabledEntries = entries.filter((entry) => entry.enabled);
   const unavailableRouteCount = enabledEntries.filter(
     (entry) => !live.has(entry.id)
@@ -508,6 +510,7 @@ export async function installationView(
           modelCount: enabledEntries.length,
           providerCount: new Set(enabledEntries.map((entry) => entry.providerId)).size,
           unavailableRouteCount,
+          jobs: jobs.get(group.id) ?? [],
         }
       : installation.historicalGroupId
         ? {
@@ -517,6 +520,7 @@ export async function installationView(
             modelCount: 0,
             providerCount: 0,
             unavailableRouteCount: 0,
+            jobs: [],
             historical: true,
           }
         : null,

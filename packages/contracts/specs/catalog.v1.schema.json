@@ -238,7 +238,8 @@
         "creatorIconKey": { "type": ["string", "null"] },
         "modelIconKey": { "type": ["string", "null"] },
         "description": { "type": ["string", "null"] },
-        "kind": { "description": "What the model makes: chat (the chat, messages and Gemini routes), image, speech (transcription), video, or tts (speech from text, listed but not served yet).", "enum": ["chat", "image", "speech", "video", "tts"] },
+        "kind": { "description": "What the model does first: chat (the chat, messages and Gemini routes), image, speech (transcription), video, tts (speech from text), embedding (text as numbers), rerank (documents by how well they answer) or decision (closed questions).", "enum": ["chat", "image", "speech", "video", "tts", "embedding", "rerank", "decision"] },
+        "alsoKinds": { "description": "What the model does besides its first kind, when it does more.", "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["chat", "image", "speech", "video", "tts", "embedding", "rerank", "decision"] } },
         "contextWindow": { "type": ["integer", "null"], "minimum": 0 },
         "maxOutput": { "type": ["integer", "null"], "minimum": 0 },
         "capabilities": {

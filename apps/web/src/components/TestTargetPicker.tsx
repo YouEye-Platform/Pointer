@@ -44,7 +44,7 @@ export function TestTargetPicker({ label, targets, value, onChange, disabled = f
       model.name,
       model.id,
       model.canonicalModelId ?? "",
-      ...model.providers.flatMap((provider) => [provider.providerName, provider.rawModelId]),
+      ...model.providers.flatMap((provider) => [provider.providerName, providerLabel(provider.providerName), provider.rawModelId]),
     ].some((candidate) => candidate.toLowerCase().includes(normalizedQuery));
   });
   const visibleModels = matchingModels.slice(0, 75);
@@ -102,7 +102,7 @@ export function TestTargetPicker({ label, targets, value, onChange, disabled = f
       <label htmlFor={`${inputId}-filter`}>{translateInterface("Provider filter")}</label>
       <select id={`${inputId}-filter`} value={providerFilter} disabled={disabled} onChange={(event) => changeProviderFilter(event.target.value)}>
         <option value="">{translateInterface("All providers ({count} models)", {count: targets.models.length})}</option>
-        {targets.providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name} ({provider.modelCount})</option>)}
+        {targets.providers.map((provider) => <option key={provider.id} value={provider.id}>{providerLabel(provider.name)} ({provider.modelCount})</option>)}
       </select>
       <span className="help">{translateInterface("Leave blank to search every testable model.")}</span>
     </div>
@@ -160,7 +160,7 @@ export function TestTargetPicker({ label, targets, value, onChange, disabled = f
         {!selectedModel && <option value="">{translateInterface("Select a model first")}</option>}
         {providerOptions.map((provider) => <option key={provider.id} value={provider.id}>{providerLabel(provider.providerName)}{provider.providerAccountNickname ? `, ${provider.providerAccountNickname}` : ""} ({provider.rawModelId})</option>)}
       </select>
-      {selectedTarget && <span className="help">{translateInterface("Upstream ID:")} <code>{selectedTarget.rawModelId}</code></span>}
+      {selectedTarget && selectedTarget.rawModelId !== selectedModel?.name && <span className="help">{translateInterface("Upstream ID:")} <code>{selectedTarget.rawModelId}</code></span>}
     </div>
   </section>;
 }

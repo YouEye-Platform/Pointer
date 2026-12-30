@@ -15,7 +15,7 @@ test("merged routes preserve filters, encoded comparison IDs and current respons
         return Response.json({ days: 30, sample: { requests: 0, confidence: "low" }, totals: { requests: source === "proxy" ? 99 : source === "test" ? 7 : 3, inputTokens: 0, outputTokens: 0, totalCost: null, knownCostSamples: 0, errors: 0, successRate: null }, latency: { p50: null, p95: null }, throughput: { avg: null }, daily: [], recent: [] });
       }
       if (url.pathname === "/api/stats/breakdown") return Response.json({ group: url.searchParams.get("group"), items: [] });
-      if (url.pathname === "/api/test-model/targets") return Response.json({ models: [], providers: [] });
+      if (url.pathname === "/api/test-model/targets") return Response.json({ models: [{ id: "model/provider/a/b", name: "Model A/B", canonicalModelId: null, providers: [] }], providers: [] });
       if (url.pathname === "/api/stats/compare") {
         fixture.comparedId = url.searchParams.get("models");
         return Response.json({ kind: "models", entities: [{ id: fixture.comparedId, requests: 0, confidence: "low", successRate: null, avgLatency: null, p95Latency: null, avgTtfb: null, avgTokensPerSecond: null, totalCost: null }] });
@@ -34,11 +34,10 @@ test("merged routes preserve filters, encoded comparison IDs and current respons
   await expect(settings.getByRole("heading", { name: "Usage by provider" })).toBeVisible();
   await page.evaluate(() => (window as any).pointerSettings.navigate("/test-model"));
   await expect(settings.getByRole("heading", { name: "Test model", exact: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Compare recorded usage" })).toBeDisabled();
+  await settings.getByLabel("Add a model").selectOption({ label: "Model A/B" });
   await settings.getByRole("button", { name: "Compare recorded usage" }).click();
-  await expect(settings.getByText("Enter one to five comma-separated IDs.")).toBeVisible();
-  await settings.getByLabel("IDs, comma separated").fill("model/provider/a/b");
-  await settings.getByRole("button", { name: "Compare recorded usage" }).click();
-  await expect(settings.getByRole("cell", { name: "model/provider/a/b", exact: true })).toBeVisible();
+  await expect(settings.getByRole("cell", { name: "Model A/B", exact: true })).toBeVisible();
   expect(await page.evaluate(() => (window as any).comparedId)).toBe("model/provider/a/b");
   const navigation = page.locator("#pointer-one").getByRole("navigation");
   for (const name of ["Usage", "Compare", "Request diagnostics", "Proxy Test"]) await expect(navigation.getByRole("link", { name, exact: true })).toHaveCount(0);
@@ -71,7 +70,7 @@ test("combined Settings screens retain localized drafts, warnings and API values
       if (url.pathname === "/api/connections/sync") return Response.json({ models: 4, catalogWarning: "Synthetic catalog warning" });
       if (url.pathname === "/api/stats/summary") return Response.json({ days: 30, sample: { requests: 0, confidence: "low" }, totals: { requests: 3, inputTokens: 0, outputTokens: 0, totalCost: null, knownCostSamples: 0, errors: 0, successRate: null }, latency: { p50: null, p95: null }, throughput: { avg: null }, daily: [], recent: [] });
       if (url.pathname === "/api/stats/breakdown") return Response.json({ group: url.searchParams.get("group"), items: [] });
-      if (url.pathname === "/api/test-model/targets") return Response.json({ models: [], providers: [] });
+      if (url.pathname === "/api/test-model/targets") return Response.json({ models: [{ id: "model/provider/a/b", name: "Model A/B", canonicalModelId: null, providers: [] }], providers: [] });
     };
   });
   await page.goto("/");
@@ -107,10 +106,11 @@ test("combined Settings screens retain localized drafts, warnings and API values
   await expect(settings.locator("#usage-entity-id")).toHaveValue("synthetic-provider");
   await page.evaluate(() => (window as any).pointerSettings.navigate("/test-model"));
   await expect(settings.getByRole("heading", { name: "Modell testen", exact: true })).toBeVisible();
-  await settings.locator("#compare-ids").fill("model/provider/a/b");
+  await settings.locator("#compare-add").selectOption("model/provider/a/b");
+  await expect(settings.getByRole("list", { name: "Zum Vergleich ausgewählt" })).toContainText("Model A/B");
   await page.evaluate(() => (window as any).pointerSettings.setLocale("fr-FR"));
   await expect(settings.getByRole("heading", { name: "Tester un modèle", exact: true })).toBeVisible();
-  await expect(settings.locator("#compare-ids")).toHaveValue("model/provider/a/b");
+  await expect(settings.getByRole("list", { name: "Choisis pour la comparaison" })).toContainText("Model A/B");
   await expect(page.locator("#pointer-two").getByRole("heading", { name: "Providers", exact: true })).toBeVisible();
   await expect(settings.getByRole("navigation")).toHaveCount(0);
 });

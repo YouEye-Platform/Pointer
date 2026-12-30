@@ -4,6 +4,7 @@ import { db, schema } from "../db";
 import { eq, and } from "drizzle-orm";
 import { authMiddleware, type AuthUser } from "../middleware/auth";
 import { invalidateModelResolutionCache } from "../services/model-resolution";
+import { notTestKey } from "../services/model-tests";
 import { hashApiKey } from "../middleware/api-key";
 import { z } from "zod";
 import { validationErrorBody } from "../services/validation-errors";
@@ -33,7 +34,7 @@ app.get("/", async (c) => {
       revoked: schema.apiKeys.revoked,
     })
     .from(schema.apiKeys)
-    .where(eq(schema.apiKeys.userId, user.id));
+    .where(and(eq(schema.apiKeys.userId, user.id), notTestKey));
   return c.json(rows);
 });
 

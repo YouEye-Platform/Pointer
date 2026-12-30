@@ -1478,6 +1478,7 @@ describe.skipIf(!enabled)("managed platform PostgreSQL lifecycle", () => {
   test("keeps an app's provider as a platform record for the people it admits", async () => {
     const capabilities = await (await request("/api/platform/v1/capabilities")).json() as any;
     expect(capabilities.protocols.appProviders).toBe("1");
+    expect(capabilities.protocols.modelKinds).toEqual(["chat", "image", "speech", "video", "tts", "embedding", "rerank", "decision"]);
     const record = (provider: Record<string, unknown>, people: string[] = ["app-person-a", "app-person-b"]) => JSON.stringify({
       name: "Ollama", icon: "/market/icons/ollama.png", state: "running", people: people.map(sub => ({ sub })), provider,
     });
@@ -1558,12 +1559,18 @@ describe.skipIf(!enabled)("managed platform PostgreSQL lifecycle", () => {
     expect(ensured.status).toBe(201);
     const installation = async () => (await (await request("/api/platform/v1/installations/managed-test-group-count", {}, await assertion({ actor }))).json()) as any;
     expect(await installation()).toMatchObject({ selectedGroup: { unavailableRouteCount: 0 }, drift: { unavailableRouteCount: 0 } });
+    // Both say what an app gets from the group.
+    const jobs = [{ kind: "chat", models: [{ model: "Model", name: "Model", provider: "ollama" }] }];
+    expect((await groupsOf()).jobs).toEqual(jobs);
+    expect((await installation()).selectedGroup.jobs).toEqual(jobs);
 
     // The app stopped: its connection is off and lists nothing.
     await db.update(schema.providerAccounts).set({ status: "disabled" }).where(eq(schema.providerAccounts.id, "count-account-ollama"));
     await db.delete(schema.providerAccountModels).where(eq(schema.providerAccountModels.providerAccountId, "count-account-ollama"));
     expect(await groupsOf()).toMatchObject({ connectedProviderCount: 0, unavailableRouteCount: 1, status: "degraded" });
     expect(await installation()).toMatchObject({ selectedGroup: { unavailableRouteCount: 1 }, drift: { unavailableRouteCount: 1 } });
+    expect((await groupsOf()).jobs).toEqual([]);
+    expect((await installation()).selectedGroup.jobs).toEqual([]);
 
     // A provider with a saved key that lists no models serves nothing; once it lists them it counts.
     await db.update(schema.providerAccounts).set({ status: "active" }).where(eq(schema.providerAccounts.id, "count-account-ollama"));

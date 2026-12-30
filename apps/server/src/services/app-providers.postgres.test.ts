@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { createStandaloneApp } from "../app";
 import { db, schema } from "../db";
 import type { ManagementPrincipal } from "../middleware/auth";
 import {
-  deleteAppProvider, processAppProviderOwner, putAppProvider, resyncAppProviderModels, runAppProviderQueue, startAppProviderJobs, appProviderQueueIdle, type AppProviderRunner,
+  deleteAppProvider, fillEveryonesJobs, processAppProviderOwner, putAppProvider, resyncAppProviderModels, runAppProviderQueue, startAppProviderJobs, appProviderQueueIdle, type AppProviderRunner,
   type PutAppProviderBody,
 } from "./app-providers";
 import { enginePool, initialEngineConfig } from "./engine";
@@ -58,7 +58,7 @@ function countingRunner() {
       if (failing.has(owner)) return Promise.reject(new Error("fixture engine failure"));
       return enginePool.run(owner, initialEngineConfig, action);
     },
-    sync: (owner, onRead) => syncEngineCatalog(owner, false, onRead),
+    sync: (owner, onRead, onSaved) => syncEngineCatalog(owner, false, onRead, onSaved),
   };
   return { runs, failing, runner };
 }
@@ -229,6 +229,7 @@ check("an app's provider reaches everyone it admits, follows the app, and keeps 
   };
   expect(await providerIcons(anaUser!.id)).toEqual({ [providerId]: "/market/icons/ollama.png" });
   expect(await providerIcons(benUser!.id)).not.toHaveProperty(providerId);
+  expect(await (await asAna("/api/catalog/provider-icons")).json()).toHaveProperty("names", { "app-ollama": "Ollama" });
 
   const connections = async () => {
     const response = await appAs(anaUser!.id)("/api/connections/providers");
@@ -374,7 +375,7 @@ check("a provider the engine refuses waits by itself, and a queue turn never tur
           : engine.management(path, init),
       })));
     },
-    sync: (owner, onRead) => syncEngineCatalog(owner, false, onRead),
+    sync: (owner, onRead, onSaved) => syncEngineCatalog(owner, false, onRead, onSaved),
   };
   // Fay's engine is running (an engine start puts every app provider right by itself, past this runner).
   await putAppProvider(principal, "market:good", body(good.url, [fay], { name: "Good" }));
@@ -447,9 +448,10 @@ check("a person who had no working provider gets one of the app's chat models pi
   const picked = await person(cleoUser!.id, "app-ollama-pick");
   expect(picked?.pick).toBe("done");
   expect(picked?.picked).toBe("qwen3:0.6b");
-  const entries = await defaultGroupEntries(cleoUser!.id);
+  // The embedding model fills its own list, for Dan too: he chose who chats, and nobody searches yet.
+  const entries = (await defaultGroupEntries(cleoUser!.id)).filter(row => !row.modelId.includes("embed"));
   expect(entries).toHaveLength(1);
-  expect(await defaultGroupEntries(danUser!.id)).toEqual([]);
+  expect((await defaultGroupEntries(danUser!.id)).map(row => row.modelId)).toEqual(["app-ollama-pick/nomic-embed-text"]);
 
   // Apps bound to her default group answer `default` and `utility` (an empty slot) with the picked model.
   const asCleo = appAs(cleoUser!.id);
@@ -466,7 +468,7 @@ check("a person who had no working provider gets one of the app's chat models pi
   }
 
   // The person removes the model; the next change of the app does not add it back.
-  await db.delete(schema.modelGroupEntries).where(eq(schema.modelGroupEntries.id, entries[0]!.id));
+  await db.delete(schema.modelGroupEntries).where(eq(schema.modelGroupEntries.groupId, entries[0]!.groupId));
   ollama.state.models = ["qwen3:0.6b", "llama3.2:1b", "gemma3:1b"];
   await putAppProvider(principal, "market:ollama-pick", body(ollama.url, [cleo, dan], { state: "stopped" }));
   await drain(runner);
@@ -483,7 +485,7 @@ check("a person who had no working provider gets one of the app's chat models pi
   expect((await person(cleoUser!.id, "app-embedder"))?.pick).toBe("none");
   const eveUser = await userOf(eve);
   expect((await person(eveUser!.id, "app-embedder"))?.pick).toBe("pending");
-  expect(await defaultGroupEntries(eveUser!.id)).toEqual([]);
+  expect((await defaultGroupEntries(eveUser!.id)).map(row => row.modelId)).toEqual(["app-embedder/nomic-embed-text"]);
 
   // Two apps given at once to a person with nothing: one pick, not none.
   const [fay] = [`fay-${stamp}`];
@@ -501,6 +503,49 @@ check("a person who had no working provider gets one of the app's chat models pi
   await drain(runner);
   void processAppProviderOwner;
 }, 300_000);
+
+check("an app's first model for a job fills that job once, also for an app from before there were jobs", async () => {
+  const stamp = Date.now();
+  const [gia, hal] = [`gia-${stamp}`, `hal-${stamp}`];
+  const { runner } = countingRunner();
+  const studio = fakeApp({ models: ["llama3.2:1b", "whisper-tiny", "nomic-embed-text", "mxbai-embed-large"] });
+  await putAppProvider(principal, "market:studio-fill", body(studio.url, [gia, hal], { name: "Studio" }));
+  await resyncAppProviderModels();
+  await drain(runner);
+  const [giaUser, halUser] = [(await userOf(gia))!.id, (await userOf(hal))!.id];
+  const names = async (owner: string) => (await defaultGroupEntries(owner)).map(row => row.modelId.split("/").at(-1)).sort();
+  const all = ["llama3.2:1b", "nomic-embed-text", "whisper-tiny"];
+  expect(await names(giaUser)).toEqual(all);
+  expect((await person(giaUser, "app-studio-fill"))?.filled).toEqual({ speech: "whisper-tiny", embedding: "nomic-embed-text" });
+
+  // Removed models stay out, whatever the app does next; a job the app is new at is filled.
+  const [group] = await db.select().from(schema.modelGroups).where(and(eq(schema.modelGroups.userId, giaUser), eq(schema.modelGroups.isDefault, true)));
+  await db.delete(schema.modelGroupEntries).where(eq(schema.modelGroupEntries.groupId, group!.id));
+  studio.state.models = [...studio.state.models, "jina-reranker-v1-tiny-en"];
+  await resyncAppProviderModels();
+  await drain(runner);
+  await fillEveryonesJobs();
+  expect(await names(giaUser)).toEqual(["jina-reranker-v1-tiny-en"]);
+
+  // A second app's models find the jobs taken, and are not remembered for later either.
+  const second = fakeApp({ models: ["bge-m3", "piper-amy"] });
+  await putAppProvider(principal, "market:second-fill", body(second.url, [hal], { name: "Second" }));
+  await resyncAppProviderModels();
+  await drain(runner);
+  expect(await names(halUser)).toEqual([...all, "jina-reranker-v1-tiny-en", "piper-amy"].sort());
+  expect((await person(halUser, "app-second-fill"))?.filled).toEqual({ tts: "piper-amy", embedding: null });
+
+  // As an update finds it: the app and its models are there, the jobs were never looked at.
+  await db.update(schema.managedAppProviderPeople).set({ filled: null }).where(eq(schema.managedAppProviderPeople.userId, giaUser));
+  const stop = startAppProviderJobs();
+  try {
+    for (let tries = 0; tries < 100 && (await names(giaUser)).length < 3; tries++) await Bun.sleep(50);
+    expect(await names(giaUser)).toEqual(["jina-reranker-v1-tiny-en", "nomic-embed-text", "whisper-tiny"]);
+  } finally { stop(); await appProviderQueueIdle(); }
+
+  for (const id of ["market:studio-fill", "market:second-fill"]) await deleteAppProvider(principal, id);
+  await drain(runner);
+}, 120_000);
 
 /** Run the queue, cutting back-offs short, until the owner has these models of the app. The engine itself waits 30 s
  *  after a read of a dead app, so a wait here may take that long. */
@@ -636,8 +681,8 @@ check("an engine that read the app's list and offers none of it is asked once, n
   let offersNothing = true;
   /** What happens while the engine works, once. */
   let meanwhile: (() => Promise<unknown>) | undefined;
-  const runner: AppProviderRunner = { ...plain, sync: async (owner, onRead) => {
-    const result = await plain.sync(owner, onRead);
+  const runner: AppProviderRunner = { ...plain, sync: async (owner, onRead, onSaved) => {
+    const result = await plain.sync(owner, onRead, onSaved);
     const now = meanwhile;
     meanwhile = undefined;
     await now?.();
@@ -734,14 +779,10 @@ check("a person's turn leaves the engine slot to others while the catalog is reb
   const app = fakeApp({ models: ["qwen3:1.7b"] });
   const { runner: plain } = countingRunner();
   const statuses: number[] = [];
-  const runner: AppProviderRunner = { ...plain, sync: async (owner, onRead) => {
-    await plain.sync(owner, onRead);
+  const runner: AppProviderRunner = { ...plain, sync: async (owner, onRead, onSaved) => {
+    await plain.sync(owner, onRead, onSaved);
     // Still inside the sync: two other people use both slots at once (an answer that is not read keeps its slot).
-    const others: Response[] = [];
-    try {
-      for (const other of [`slot-a-${crypto.randomUUID()}`, `slot-b-${crypto.randomUUID()}`])
-        others.push(await enginePool.run(other, initialEngineConfig, async () => new Response("held")));
-    } finally { for (const response of others) { statuses.push(response.status); await response.text(); } }
+    statuses.push(...await othersFindPlaces("slot"));
   } };
   await putAppProvider(principal, "market:slot", body(app.url, [sub]));
   await resyncAppProviderModels();
@@ -749,6 +790,216 @@ check("a person's turn leaves the engine slot to others while the catalog is reb
   expect(statuses.slice(0, 2)).toEqual([200, 200]);
   expect(await usableModels((await userOf(sub))!.id, "app-slot")).toEqual(["qwen3:1.7b"]);
   await deleteAppProvider(principal, "market:slot");
+  await drain(plain);
+}, 60_000);
+
+check("a turn waits for the person's sync under way before it takes their engine, so others keep theirs", async () => {
+  const sub = `behind-${crypto.randomUUID()}`;
+  const app = fakeApp({ models: ["qwen3:1.7b"] });
+  const { runs, runner } = countingRunner();
+  await putAppProvider(principal, "market:behind", body(app.url, [sub]));
+  await resyncAppProviderModels();
+  await drain(runner);
+  const owner = (await userOf(sub))!.id;
+  // Something for the turn to do.
+  await putAppProvider(principal, "market:behind", body(app.url, [sub], { state: "stopped" }));
+  runs.length = 0;
+  let sync: Promise<unknown> | undefined;
+  let turn: Promise<boolean> | undefined;
+  const statuses: number[] = [];
+  await db.transaction(async tx => {
+    // Another change of the catalog is under way: the person's own sync has read their engine and waits to save.
+    await tx.execute(sql`select pg_advisory_xact_lock(1347373902)`);
+    await new Promise<void>((resolve, reject) => { sync = syncEngineCatalog(owner, false, resolve); sync.catch(reject); });
+    turn = processAppProviderOwner(owner, runner);
+    await Bun.sleep(500);
+    expect(runs).toEqual([]);
+    statuses.push(...await othersFindPlaces("behind"));
+  });
+  expect(statuses).toEqual([200, 200]);
+  await sync;
+  expect(await turn).toBe(true);
+  expect(runs).toEqual([owner]);
+  expect(await usableModels(owner, "app-behind")).toEqual([]);
+  await deleteAppProvider(principal, "market:behind");
+  await drain(runner);
+}, 60_000);
+
+/** Two other people use both engine places at once (an answer that is not read keeps its place). */
+async function othersFindPlaces(prefix: string) {
+  const others: Response[] = [];
+  try {
+    for (const other of [`${prefix}-a-${crypto.randomUUID()}`, `${prefix}-b-${crypto.randomUUID()}`])
+      others.push(await enginePool.run(other, initialEngineConfig, async () => new Response("held")));
+    return others.map(response => response.status);
+  } finally { for (const response of others) await response.text(); }
+}
+
+check("a sync that starts while a turn has the engine does not make the turn keep it while that sync saves", async () => {
+  const sub = `between-${crypto.randomUUID()}`;
+  const app = fakeApp({ models: ["qwen3:1.7b"] });
+  const { runner: plain } = countingRunner();
+  await putAppProvider(principal, "market:between", body(app.url, [sub]));
+  await resyncAppProviderModels();
+  await drain(plain);
+  const owner = (await userOf(sub))!.id;
+  await putAppProvider(principal, "market:between", body(app.url, [sub], { state: "stopped" }));
+  let sync: Promise<unknown> | undefined;
+  let left!: () => void;
+  const engineLeft = new Promise<void>(resolve => { left = resolve; });
+  const runner: AppProviderRunner = { ...plain, run: async (owner, action) => {
+    const response = await plain.run(owner, async engine => {
+      // The person opens their connections now: that sync reads the engine and waits to save.
+      await new Promise<void>((resolve, reject) => { sync = syncEngineCatalog(owner, false, resolve); sync.catch(reject); });
+      return action(engine);
+    });
+    left();
+    return response;
+  } };
+  let turn: Promise<boolean> | undefined;
+  let statuses: number[] = [];
+  await db.transaction(async tx => {
+    await tx.execute(sql`select pg_advisory_xact_lock(1347373902)`);
+    turn = processAppProviderOwner(owner, runner);
+    await Promise.race([engineLeft, turn, Bun.sleep(15_000)]);
+    statuses = await othersFindPlaces("between").catch(() => []);
+  });
+  expect(statuses).toEqual([200, 200]);
+  await sync;
+  expect(await turn).toBe(true);
+  expect(await usableModels(owner, "app-between")).toEqual([]);
+  await deleteAppProvider(principal, "market:between");
+  await drain(plain);
+}, 60_000);
+
+check("a pause that waits for the person's turn keeps no engine from others", async () => {
+  const sub = `hold-${crypto.randomUUID()}`;
+  const app = fakeApp({ models: ["qwen3:1.7b"] });
+  const { runner } = countingRunner();
+  await putAppProvider(principal, "market:hold", body(app.url, [sub]));
+  const owner = (await userOf(sub))!.id;
+  let turn: Promise<boolean> | undefined;
+  let pause: Promise<Response> | undefined;
+  let statuses: number[] = [];
+  await db.transaction(async tx => {
+    // The turn has read the engine and waits to save.
+    await tx.execute(sql`select pg_advisory_xact_lock(1347373902)`);
+    await new Promise<void>(resolve => {
+      turn = processAppProviderOwner(owner, { ...runner, sync: (owner, onRead, onSaved) => runner.sync(owner, () => { onRead(); resolve(); }, onSaved) });
+      void turn.finally(resolve);
+    });
+    pause = Promise.resolve(appAs(owner)("/api/connections/providers?name=app-hold", "PATCH", { disabled: true }));
+    await Bun.sleep(500);
+    statuses = await othersFindPlaces("hold").catch(() => []);
+  });
+  expect(statuses).toEqual([200, 200]);
+  expect(await turn).toBe(true);
+  const paused = await pause!;
+  expect(paused.status).toBe(200);
+  expect(await paused.json()).toEqual({ ok: true, name: "app-hold", disabled: true });
+  expect((await engineRows(owner)).find(row => row.name === "app-hold")).toMatchObject({ disabled: true });
+  await deleteAppProvider(principal, "market:hold");
+  await drain(runner);
+}, 60_000);
+
+check("a pass that finds a person's turn begun elsewhere does not keep the rebuild that turn needs", async () => {
+  const sub = `elsewhere-${crypto.randomUUID()}`;
+  const app = fakeApp({ models: ["qwen3:1.7b"] });
+  const { runner: plain } = countingRunner();
+  await putAppProvider(principal, "market:elsewhere", body(app.url, [sub]));
+  const owner = (await userOf(sub))!.id;
+  let go!: () => void;
+  const gate = new Promise<void>(resolve => { go = resolve; });
+  let inEngine!: () => void;
+  const started = new Promise<void>(resolve => { inEngine = resolve; });
+  // Test model is opened: its turn is in the engine when the pass begins.
+  const turn = processAppProviderOwner(owner, { ...plain, run: (owner, action) => plain.run(owner, async engine => { inEngine(); await gate; return action(engine); }) });
+  await started;
+  const pass = runAppProviderQueue(plain);
+  await Bun.sleep(500);
+  const from = Date.now();
+  go();
+  expect(await turn).toBe(true);
+  expect(await pass).toEqual({ failed: 0 });
+  // A rebuild that waits for the pass waits 10 s.
+  expect(Date.now() - from).toBeLessThan(9_000);
+  expect(await usableModels(owner, "app-elsewhere")).toEqual(["qwen3:1.7b"]);
+  await deleteAppProvider(principal, "market:elsewhere");
+  await drain(plain);
+}, 60_000);
+
+check("one pass gives an app to several people with two catalog rebuilds at most", async () => {
+  const subs = ["one", "two", "three", "four"].map(name => `pass-${name}-${crypto.randomUUID()}`);
+  const app = fakeApp({ models: ["qwen3:1.7b"] });
+  const { runs, runner } = countingRunner();
+  await putAppProvider(principal, "market:pass", body(app.url, subs));
+  const owners = await Promise.all(subs.map(async sub => (await userOf(sub))!.id));
+  const generations = async () => (await db.select({ id: schema.catalogGenerations.id }).from(schema.catalogGenerations)).length;
+  const before = await generations();
+  expect(await runAppProviderQueue(runner)).toEqual({ failed: 0 });
+  expect(runs.toSorted()).toEqual(owners.toSorted());
+  for (const owner of owners) {
+    expect(await usableModels(owner, "app-pass")).toEqual(["qwen3:1.7b"]);
+    // Their turn ended after the rebuild: a model is picked for each.
+    expect(await person(owner, "app-pass")).toMatchObject({ pick: "done", picked: "qwen3:1.7b", attempts: 0 });
+  }
+  expect(await generations() - before).toBeLessThanOrEqual(2);
+  await deleteAppProvider(principal, "market:pass");
+  await drain(runner);
+}, 120_000);
+
+check("a refusal is written down once with the engine's status and reason, and never with a key", async () => {
+  const sub = `reason-${crypto.randomUUID()}`;
+  const app = fakeApp({ models: ["qwen3:1.7b"], key: KEY });
+  const { runner: plain } = countingRunner();
+  let answer: Response | undefined;
+  const runner: AppProviderRunner = { ...plain, run: (owner, action) => plain.run(owner, engine => action(new Proxy(engine, {
+    get: (target, key) => {
+      if (key === "management") return (path: string, init: RequestInit = {}) => answer && init.method === "POST" && path === "/api/providers"
+        ? Promise.resolve(answer.clone()) : engine.management(path, init);
+      const value = Reflect.get(target, key, target) as unknown;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }))) };
+  const lines = () => logged.filter(line => line.includes("refused app-reason:"));
+  const again = async () => {
+    await db.update(schema.managedAppProviderPeople).set({ nextAttemptAt: new Date() }).where(eq(schema.managedAppProviderPeople.userId, owner));
+    await runAppProviderQueue(runner);
+  };
+  answer = Response.json({ error: `Provider app-reason: "${KEY}" and\n "team \\"kitchen\\"" are not taken here` }, { status: 400 });
+  await putAppProvider(principal, "market:reason", body(app.url, [sub], {}, { key: KEY, headers: { "X-Team": 'team "kitchen"' } }));
+  const owner = (await userOf(sub))!.id;
+  await runAppProviderQueue(runner);
+  await again();
+  expect(lines()).toEqual(['[pointer] A person\'s engine refused app-reason: 400 Provider app-reason: "(hidden)" and "(hidden)" are not taken here']);
+  // Another cause is a new line.
+  answer = new Response("busy", { status: 503 });
+  await again();
+  expect(lines().length).toBe(2);
+  expect(lines()[1]).toEndWith("refused app-reason: 503 busy");
+  // A pass over the person's other apps does not send this one, which waits: its cause is still the same.
+  answer = undefined;
+  await again();
+  answer = new Response("busy", { status: 503 });
+  await putAppProvider(principal, "market:reason", body(app.url, [sub], {}, { key: KEY + "-new" }));
+  await runAppProviderQueue(runner);
+  expect(lines().length).toBe(3);
+  await putAppProvider(principal, "market:reason-other", body(app.url, [sub], {}, { key: KEY + "-new" }));
+  const both = runner.run;
+  await runAppProviderQueue({ ...runner, run: (owner, action) => { answer = undefined; return both(owner, action).finally(() => { answer = new Response("busy", { status: 503 }); }); } });
+  await again();
+  expect(lines().length).toBe(3);
+  await deleteAppProvider(principal, "market:reason-other");
+  // Once the engine took it, the same cause later is written again.
+  answer = undefined;
+  await again();
+  expect(await person(owner, "app-reason")).toMatchObject({ attempts: 0 });
+  answer = new Response("busy", { status: 503 });
+  await putAppProvider(principal, "market:reason", body(app.url, [sub], { state: "stopped" }, { key: KEY }));
+  await runAppProviderQueue(runner);
+  expect(lines().length).toBe(4);
+  answer = undefined;
+  await deleteAppProvider(principal, "market:reason");
   await drain(plain);
 }, 60_000);
 
@@ -965,9 +1216,11 @@ providers:
   expect(replacingProviderBody(toEngineProvider(parsed.file.providers[0]!))).not.toHaveProperty("keepKey");
 
   // Only an endpoint the person added is a file; an app's provider and an unknown name are not.
-  expect((await as("/api/connections/provider-file", "POST", { name: "app-ollama" })).status).toBe(409);
-  expect((await as("/api/connections/provider-file", "POST", { name: "nothing-here" })).status).toBe(404);
-  expect((await as("/api/connections/provider-file", "POST", { name: "custom-litellm", withKey: "yes" })).status).toBe(400);
+  // An answer that is not read keeps the person's engine slot.
+  const refusedWith = async (file: object) => { const response = await as("/api/connections/provider-file", "POST", file); await response.text(); return response.status; };
+  expect(await refusedWith({ name: "app-ollama" })).toBe(409);
+  expect(await refusedWith({ name: "nothing-here" })).toBe(404);
+  expect(await refusedWith({ name: "custom-litellm", withKey: "yes" })).toBe(400);
   // The legacy adders are gone.
   expect((await as("/api/providers/from-manifest", "POST", { manifestId: "openai", apiKey: "x" })).status).toBe(404);
   expect((await as("/api/providers/import", "POST", { yaml: "id: x" })).status).toBe(404);

@@ -98,6 +98,8 @@ export const providerAccounts = pgTable(
     capabilityOverrides: jsonb("capability_overrides").$type<import("../gateway/tool-capability").ModelCapabilityOverrides>().notNull().default({}),
     wireCapabilities: jsonb("wire_capabilities").$type<import("../gateway/wire-capabilities").WireCapabilityOverrides>().notNull().default({}),
     status: text("status").notNull().default("active"),
+    /** What the provider last said about the key (services/key-state.ts); null when nothing is wrong. */
+    keyState: text("key_state"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -951,6 +953,10 @@ export const modelGroupEntries = pgTable(
     alias: text("alias"),
     enabled: boolean("enabled").default(true),
     position: integer("position").notNull().default(0),
+    // The jobs this group uses the model for (services/group-jobs.ts); empty: the model's main kind.
+    kinds: jsonb("kinds").$type<string[]>(),
+    // The voice of a text-to-speech model, for requests that name none it has.
+    voice: text("voice"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [
@@ -1309,6 +1315,9 @@ export const usageLogs = pgTable(
     outcome: text("outcome").notNull().default("success"),
     instanceId: text("instance_id"), // denormalized for fast instance stats
     source: text("source").default("proxy"), // 'proxy' | 'test'
+    kind: text("kind"), // the type of model that was asked; null: recorded before there was more than chat
+    unit: text("unit"), // 'tokens' | 'pictures' | 'seconds' | 'characters' | 'searches'
+    quantity: numeric("quantity"), // how many of the unit; null for tokens and when nobody said
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [
@@ -1398,6 +1407,8 @@ export const managedAppProviderPeople = pgTable(
     // The one model picked for a person who had no working provider: null (not decided yet), pending, none or done.
     pick: text("pick"),
     picked: text("picked"),
+    // The jobs besides chat this app was considered for, each once: the model that filled an empty one, else null.
+    filled: jsonb("filled").$type<Record<string, string | null>>(),
     // What the person's engine holds: "<revision>/<paused>", or null while it needs the change.
     applied: text("applied"),
     // The app's model list changed: the engine reads it again before the catalog sync.
@@ -1412,4 +1423,48 @@ export const managedAppProviderPeople = pgTable(
     index("idx_managed_app_provider_people_user").on(t.userId),
     check("managed_app_provider_people_pick_check", sql`${t.pick} is null or ${t.pick} in ('pending', 'none', 'done')`),
   ]
+);
+
+/**
+ * Which app asked which model for embeddings, kept for as long as the app is: vectors of one model cannot be read by
+ * another, so removing the model from a group says which apps built their search on it. The usage log forgets.
+ */
+export const embeddingUses = pgTable(
+  "embedding_uses",
+  {
+    instanceId: text("instance_id").notNull().references(() => instances.id, { onDelete: "cascade" }),
+    // The connection's provider and its own id of the model; no reference, as the record outlives both.
+    providerId: text("provider_id").notNull(),
+    model: text("model").notNull(),
+    firstUsedAt: timestamp("first_used_at", { withTimezone: true }).defaultNow().notNull(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [primaryKey({ name: "embedding_uses_pkey", columns: [t.instanceId, t.providerId, t.model] })]
+);
+
+/**
+ * A video that a server on the box makes in one long request. The provider has no jobs, so this is the job: whose it
+ * is, how it went, and where the server keeps the file. The file itself stays there.
+ */
+export const videoJobs = pgTable(
+  "video_jobs",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    instanceId: text("instance_id").notNull().references(() => instances.id, { onDelete: "cascade" }),
+    // The engine's name of the connection; its address is looked up each time, as an app's can change.
+    connection: text("connection").notNull(),
+    // The model as the caller named it.
+    model: text("model").notNull(),
+    style: text("style").$type<"openai" | "openrouter">().notNull(),
+    state: text("state").$type<"waiting" | "in_progress" | "completed" | "failed">().notNull(),
+    seconds: text("seconds"),
+    size: text("size"),
+    // A path on the server, or a whole address elsewhere.
+    file: text("file"),
+    error: text("error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [index("idx_video_jobs_created").on(t.createdAt)]
 );

@@ -49,7 +49,7 @@ test("providers share list and detail pages, preserve keys and sign-in, and have
   await expect(page).toHaveURL(/\/providers\/opencode-go$/);
   await page.getByLabel("API key", { exact: true }).fill("fixture-only-key");
   await page.getByRole("button", { name: "Connect provider", exact: true }).click();
-  await expect(page.getByRole("status").filter({ hasText: "Models refreshed" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "OpenCode Go is connected" })).toBeVisible();
   expect(saved.name).toBe("opencode-go"); expect(saved.provider.apiKey).toBe("fixture-only-key");
   await expect(page.getByLabel("API key", { exact: true })).toHaveValue("");
   await expect(page.getByText("GPT-6.1 Sol", { exact: true })).toBeVisible();

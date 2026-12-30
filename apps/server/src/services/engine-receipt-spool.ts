@@ -2,19 +2,21 @@ import {createHash,randomUUID} from "node:crypto";
 import {mkdirSync,lstatSync,readdirSync,readFileSync,writeFileSync,renameSync,unlinkSync,openSync,fsyncSync,closeSync,existsSync} from "node:fs";
 import {join} from "node:path";
 import {safeEngineReceipt} from "./engine-failure-receipt";
+import {MODEL_KINDS} from "./model-kind";
+import {USAGE_UNITS} from "./usage-amount";
 
 export function safeUsageDiagnostic(value:Record<string,unknown>) {
   const safe:Record<string,unknown>={};
   for(const key of ['apiKeyId','userId','instanceId','modelId','requestId','catalogEntityId','providerId','providerAccountId']) {
     const v=value[key];if(v===null || typeof v==='string' && /^[A-Za-z0-9_./: -]{1,200}$/.test(v))safe[key]=v;
   }
-  const enums:Record<string,string[]>={costStatus:['known','unknown'],priceSource:['provider_models'],outcome:['success','upstream_error','client_abort','incomplete_stream'],source:['proxy','test'],
+  const enums:Record<string,string[]>={costStatus:['known','unknown'],priceSource:['provider_models','provider'],kind:[...MODEL_KINDS],unit:[...USAGE_UNITS],outcome:['success','upstream_error','client_abort','incomplete_stream'],source:['proxy','test'],
     upstreamErrorCode:['upstream_reset','context_length_exceeded','max_tokens','invalid_request_error','invalid_api_key','authentication_error','permission_denied','rate_limit_exceeded','rate_limit_error','insufficient_quota','quota_exceeded','model_not_found','overloaded_error','server_error','internal_server_error','timeout','request_timeout','content_filter','invalid_image','unsupported_parameter','unsupported_value','invalid_value','tool_use_failed']};
   for(const [key,allowed] of Object.entries(enums))if(value[key]===null || allowed.includes(value[key] as string))safe[key]=value[key];
   for(const key of ['inputTokens','outputTokens','cachedTokens','reasoningTokens','cacheCreationTokens','cacheReadTokens','latencyMs','ttfbMs','generationMs','queueTimeMs','promptTimeMs','completionTimeMs','processingMs','statusCode']) {
     const v=value[key];if(v===null || typeof v==='number' && Number.isSafeInteger(v) && v>=0)safe[key]=v;
   }
-  for(const key of ['costUsd','inputPriceSnapshot','outputPriceSnapshot','tokensPerSecond']) {
+  for(const key of ['costUsd','inputPriceSnapshot','outputPriceSnapshot','tokensPerSecond','quantity']) {
     const v=value[key];if(v===null || typeof v==='string' && /^[0-9.e+-]{1,64}$/.test(v) && Number.isFinite(Number(v)) && Number(v)>=0)safe[key]=v;
   }
   safe.failureReceipt=safeEngineReceipt(value.failureReceipt);

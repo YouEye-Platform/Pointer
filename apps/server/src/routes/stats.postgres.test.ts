@@ -32,6 +32,17 @@ if (enabled && !new URL(process.env.DATABASE_URL!).pathname.endsWith("/pointer_e
         expect(body.daily[0].inputTokens).toBe(3_000_000_000);
       }
     }
+    await db.insert(schema.usageLogs).values([{ quantity: "2", costUsd: "0.04" }, { quantity: "1" }, { quantity: null, outcome: "upstream_error" }].map((row, index) => ({ id: `${id}-picture-${index}`,
+      userId: id, modelId: "brush", providerId: `${id}-provider`, kind: "image", unit: "pictures", ...row })));
+    const summary = async (query = "") => await (await app.request(`/api/stats/summary${query}`, { headers: { authorization: `Bearer ${token}` } })).json() as any;
+    const all = await summary();
+    // Rows of an older release name no type: they are chats.
+    expect(all.jobs).toEqual([
+      { kind: "image", requests: 3, successful: 2, unit: "pictures", quantity: 3, unmeasured: 0, inputTokens: 0, outputTokens: 0, totalCost: 0.04, knownCostSamples: 1 },
+      { kind: "chat", requests: 2, successful: 2, unit: "tokens", quantity: null, unmeasured: 2, inputTokens: 3_000_000_000, outputTokens: 3_000_000_000, totalCost: null, knownCostSamples: 0 },
+    ]);
+    expect(all.recent.find((row: any) => row.id === `${id}-picture-0`)).toMatchObject({ kind: "image", unit: "pictures", quantity: 2 });
+    expect([(await summary("?kind=image")).totals.requests, (await summary("?kind=chat")).totals.requests, (await summary("?kind=tts")).totals.requests]).toEqual([3, 2, 0]);
   } finally {
     await db.delete(schema.usageLogs).where(eq(schema.usageLogs.userId, id));
     await db.delete(schema.users).where(eq(schema.users.id, id));

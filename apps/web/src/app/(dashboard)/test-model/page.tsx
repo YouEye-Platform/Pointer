@@ -2,89 +2,117 @@
 import { usePointerTranslations } from "@/lib/i18n";
 
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { RecordedComparison } from "@/components/RecordedComparison";
 import Link from "next/link";
-import { EmptyState, Icon, PageHeader, Section, StateWord, Switch } from "@/components/ui";
+import { useParams } from "next/navigation";
+import { ConfirmDialog, EmptyState, Icon, PageHeader, Section, Switch } from "@/components/ui";
+import { ModelTestInputs, useTestQuestion, type TestInput } from "@/components/ModelTestInputs";
+import { EMPTY_RESULT, ModelTestResult, type RunResult } from "@/components/ModelTestResult";
+import { useJobPurpose, useModelKindLabel } from "@/components/ModelKindBadge";
 import { FormSkeleton, TableSkeleton } from "@/components/LoadingSkeleton";
 import { RecentActivity } from "@/components/RecentActivity";
 import { TestTargetPicker } from "@/components/TestTargetPicker";
 import { api, streamModelTest } from "@/lib/api";
 import type { StatsResponse } from "@/lib/stats";
+import type { ModelKind } from "@/lib/model-kind";
 import {
+  askTarget,
   defaultComparisonSelection,
-  defaultTestSelection,
+  isOwnApp,
+  linkedSelection,
+  readTestPath,
   resolveTestSelection,
+  targetsOf,
+  testableKinds,
+  type TestLink,
+  type TestQuestion,
   type TestModelSelection,
   type TestModelTargetsResponse,
 } from "@/lib/test-model";
 import { useProviderLabel } from "@/lib/provider-names";
 
-interface RunResult {
-  label: string;
-  route: string;
-  output: string;
-  reasoning: string;
-  status: "Ready" | "Connecting" | "Streaming" | "Complete" | "Truncated" | "Failed";
-  latency: number | null;
-  ttfb: number | null;
-  error: string | null;
-  notice: string | null;
-}
-
 const EMPTY_SELECTION: TestModelSelection = { modelId: "", targetId: "" };
-const EMPTY_RESULT: RunResult = {
-  label: "",
-  route: "",
-  output: "",
-  reasoning: "",
-  status: "Ready",
-  latency: null,
-  ttfb: null,
-  error: null,
-  notice: null,
-};
+const EMPTY_TARGETS: TestModelTargetsResponse = { models: [], providers: [] };
 
 export default function TestModelPage() {
   const translateInterface = usePointerTranslations();
   const providerLabel = useProviderLabel();
 
-  const [targets, setTargets] = useState<TestModelTargetsResponse>({ models: [], providers: [] });
+  const kindLabel = useModelKindLabel();
+  const purpose = useJobPurpose();
+  const questionOf = useTestQuestion();
+  const params = useParams<{ id?: string }>();
+  const [link] = useState<TestLink | null>(() => readTestPath(params?.id));
+
+  const [all, setAll] = useState<TestModelTargetsResponse>(EMPTY_TARGETS);
+  const [kind, setKind] = useState<ModelKind>(link?.kind ?? "chat");
   const [primary, setPrimary] = useState<TestModelSelection>(EMPTY_SELECTION);
   const [secondary, setSecondary] = useState<TestModelSelection>(EMPTY_SELECTION);
   const [compare, setCompare] = useState(false);
-  const [prompt, setPrompt] = useState("Reply with a short confirmation that the route works.");
+  const [input, setInput] = useState<TestInput>({});
   const [maxTokens, setMaxTokens] = useState(512);
   const [results, setResults] = useState<RunResult[]>([EMPTY_RESULT, EMPTY_RESULT]);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [history, setHistory] = useState<StatsResponse["recent"]>([]);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
+  const [asking, setAsking] = useState(false);
   const [error, setError] = useState("");
+  const active = useRef<AbortController | null>(null);
+
+  const kinds = useMemo(() => testableKinds(all), [all]);
+  const targets = useMemo(() => targetsOf(all, kind), [all, kind]);
 
   const refreshHistory = () => api.get<StatsResponse>("/api/stats/summary?days=30")
     .then((data) => setHistory(data.recent.filter((row) => row.source === "test")))
     .catch(() => {})
     .finally(() => setHistoryLoading(false));
 
+  function begin(data: TestModelTargetsResponse, chosen: TestLink) {
+    const { models } = targetsOf(data, chosen.kind);
+    const first = linkedSelection(models, chosen);
+    setKind(chosen.kind);
+    setPrimary(first);
+    setSecondary(defaultComparisonSelection(models, first));
+    setResults([EMPTY_RESULT, EMPTY_RESULT]);
+    setError("");
+  }
+
   useEffect(() => {
     api.get<TestModelTargetsResponse>("/api/test-model/targets").then((data) => {
-      const initial = defaultTestSelection(data.models);
-      setTargets(data);
-      setPrimary(initial);
-      setSecondary(defaultComparisonSelection(data.models, initial));
+      const offered = testableKinds(data);
+      setAll(data);
+      begin(data, link ?? { kind: offered.includes("chat") ? "chat" : offered[0] ?? "chat" });
+      if (link && !offered.includes(link.kind) || link?.model && !linkedSelection(targetsOf(data, link.kind).models, link).modelId)
+        setError(translateInterface("This model cannot be tried right now: its provider is not connected, or does not offer it for this."));
     }).catch(() => setError(translateInterface("Failed to load testable models")))
       .finally(() => setLoading(false));
     refreshHistory();
+    return () => active.current?.abort();
   }, []);
 
   function updateResult(index: number, update: (result: RunResult) => RunResult) {
     setResults((current) => current.map((result, resultIndex) => resultIndex === index ? update(result) : result));
   }
 
+  async function askOne(index: number, resolved: NonNullable<ReturnType<typeof resolveTestSelection>>, question: TestQuestion, signal: AbortSignal) {
+    const started = performance.now();
+    const took = () => Math.round(performance.now() - started);
+    try {
+      const answer = await askTarget(resolved.target, question, signal, progress => updateResult(index, result => ({ ...result, progress })));
+      updateResult(index, result => ({ ...result, status: "Complete", latency: took(), answer }));
+    } catch (reason) {
+      if (signal.aborted) return updateResult(index, result => ({ ...result, status: "Stopped", latency: took() }));
+      updateResult(index, result => ({ ...result, status: "Failed", latency: took(), error: reason instanceof Error && reason.message || translateInterface("Model test failed") }));
+    }
+  }
+
   async function executeTarget(
     index: number,
     resolved: NonNullable<ReturnType<typeof resolveTestSelection>>,
+    prompt: string,
+    signal: AbortSignal,
   ) {
     const started = performance.now();
     let firstToken: number | null = null;
@@ -129,8 +157,9 @@ export default function TestModelPage() {
             ttfb: firstToken === null ? null : Math.round(firstToken - started),
           }));
         },
-      });
+      }, signal);
     } catch (reason) {
+      if (signal.aborted) return updateResult(index, (result) => ({ ...result, status: "Stopped", latency: Math.round(performance.now() - started) }));
       updateResult(index, (result) => ({
         ...result,
         status: "Failed",
@@ -139,15 +168,19 @@ export default function TestModelPage() {
     }
   }
 
-  async function run() {
+  async function run(agreed = false) {
     const selected = [resolveTestSelection(targets.models, primary)];
     if (compare) selected.push(resolveTestSelection(targets.models, secondary));
-    if (!prompt.trim()) return setError(translateInterface("Enter a prompt before running the test."));
-    if (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > 4096) return setError(translateInterface("Max output tokens must be between 1 and 4096."));
+    const asked = questionOf(kind, input);
+    if ("missing" in asked) return setError(asked.missing);
+    if (kind === "chat" && (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > 4096)) return setError(translateInterface("Max output tokens must be between 1 and 4096."));
     if (selected.some((item) => !item)) return setError(translateInterface("Select a model and provider for every target."));
     if (compare && primary.modelId === secondary.modelId && primary.targetId === secondary.targetId) {
       return setError(translateInterface("Choose a different model or provider for the second target."));
     }
+    // A video costs far more than any other test.
+    if (kind === "video" && !agreed && selected.some(item => !isOwnApp(item!.target))) return setAsking(true);
+    setAsking(false);
 
     const resolved = selected as Array<NonNullable<(typeof selected)[number]>>;
     setError("");
@@ -159,14 +192,15 @@ export default function TestModelPage() {
         route: `${providerLabel(item.target.providerName)}${item.target.providerAccountNickname ? `, ${item.target.providerAccountNickname}` : ""} / ${item.target.rawModelId}`,
         output: "",
         reasoning: "",
-        status: "Connecting" as const,
+        status: kind === "chat" ? "Connecting" as const : "Waiting" as const,
         latency: null,
         ttfb: null,
         error: null,
         notice: null,
       } : EMPTY_RESULT;
     }));
-    await Promise.all(resolved.map((item, index) => executeTarget(index, item)));
+    const abort = active.current = new AbortController();
+    await Promise.all(resolved.map((item, index) => "prompt" in asked ? executeTarget(index, item, asked.prompt, abort.signal) : askOne(index, item, asked.question, abort.signal)));
     setRunning(false);
     refreshHistory();
   }
@@ -180,56 +214,48 @@ export default function TestModelPage() {
   const canRun = !loading && !running && Boolean(resolveTestSelection(targets.models, primary))
     && (!compare || Boolean(resolveTestSelection(targets.models, secondary)));
 
-  const tone = (status: RunResult["status"]) => status === "Complete" ? "success" as const : status === "Failed" ? "danger" as const : status === "Truncated" ? "warning" as const : status === "Ready" ? undefined : "info" as const;
+  const chosen = [primary, ...(compare ? [secondary] : [])].map(selection => resolveTestSelection(targets.models, selection)?.target).filter(target => target !== undefined);
+  const voices = [...new Set(chosen.flatMap(target => target.voices ?? []))];
+  const paid = [...new Set(chosen.filter(target => !isOwnApp(target)).map(target => providerLabel(target.providerName)))];
+
   return <div className="page">
-    <PageHeader title={translateInterface("Test model")} description={translateInterface("Search every model you can test, choose its exact provider route, or send the same prompt to two targets side by side.")} />
+    <PageHeader title={translateInterface("Test model")} description={translateInterface("Try a model the way your apps would use it, or give two of them the same task side by side.")} />
 
     {error && <div className="notice danger" role="alert"><Icon name="fail" /><div>{error}</div></div>}
     {loading ? <FormSkeleton label={translateInterface("Loading test targets")} fields={4} />
-      : targets.models.length === 0 ? <EmptyState icon="flask" title={translateInterface("No testable models")} actions={<Link className="btn btn-primary" href="/providers">{translateInterface("Open providers")}</Link>}><p>{translateInterface("Add a credential to an active provider and sync its models first.")}</p></EmptyState>
-      : <section className="section test-workbench" aria-labelledby="test-targets-title">
-        <div className="section-head">
-          <div><h2 id="test-targets-title">{translateInterface("Targets")}</h2><p className="section-lede">{translateInterface("The provider filter is optional. Provider choices always come from Pointer.")}</p></div>
-          <div className="section-actions"><Switch checked={compare} disabled={running} onChange={toggleCompare} label={translateInterface("Compare two targets")} /></div>
+      : all.models.length === 0 ? <EmptyState icon="flask" title={translateInterface("No testable models")} actions={<Link className="btn btn-primary" href="/providers">{translateInterface("Open providers")}</Link>}><p>{translateInterface("Add a credential to an active provider and sync its models first.")}</p></EmptyState>
+      : <section className="section test-workbench" aria-label={translateInterface("Test model")}>
+        <div className="test-type-row">
+          <div className="field"><label htmlFor="test-type">{translateInterface("Type")}</label>
+            <select id="test-type" value={kind} disabled={running} onChange={(event) => begin(all, { kind: event.target.value as ModelKind })}>{(kinds.includes(kind) ? kinds : [kind, ...kinds]).map(row => <option key={row} value={row}>{kindLabel(row)}</option>)}</select>
+            <span className="help">{purpose(kind)}</span></div>
+          <Switch checked={compare} disabled={running} onChange={toggleCompare} label={translateInterface("Compare two targets")} />
         </div>
         <div className={`test-target-grid ${compare ? "compare" : ""}`}>
-          <TestTargetPicker label={compare ? translateInterface("Target A") : translateInterface("Target")} targets={targets} value={primary} onChange={setPrimary} disabled={running} />
-          {compare && <TestTargetPicker label={translateInterface("Target B")} targets={targets} value={secondary} onChange={setSecondary} disabled={running} />}
+          <TestTargetPicker key={`a-${kind}`} label={compare ? translateInterface("Target A") : translateInterface("Target")} targets={targets} value={primary} onChange={setPrimary} disabled={running} />
+          {compare && <TestTargetPicker key={`b-${kind}`} label={translateInterface("Target B")} targets={targets} value={secondary} onChange={setSecondary} disabled={running} />}
         </div>
-        <div className="field"><label htmlFor="test-prompt">{translateInterface(compare ? "Prompt sent to both targets" : "Prompt sent to the target")}</label><textarea id="test-prompt" rows={5} value={prompt} disabled={running} onChange={(event) => setPrompt(event.target.value)} /></div>
+        <ModelTestInputs kind={kind} input={input} onChange={changes => setInput(current => ({ ...current, ...changes }))} voices={voices} compare={compare} disabled={running} />
         <div className="test-run-row">
-          <div className="field"><label htmlFor="test-tokens">{translateInterface("Max output tokens")}</label><input id="test-tokens" type="number" min={1} max={4096} value={maxTokens} disabled={running} onChange={(event) => setMaxTokens(Number(event.target.value))} /></div>
-          <button className="btn-primary" disabled={!canRun} onClick={run}><Icon name={running ? "pending" : "flask"} size={16} />{running ? translateInterface("Running...") : compare ? translateInterface("Run comparison") : translateInterface("Run test")}</button>
+          {kind === "chat" && <div className="field"><label htmlFor="test-tokens">{translateInterface("Max output tokens")}</label><input id="test-tokens" type="number" min={1} max={4096} value={maxTokens} disabled={running} onChange={(event) => setMaxTokens(Number(event.target.value))} /></div>}
+          {running && <button type="button" onClick={() => active.current?.abort()}>{translateInterface("Stop")}</button>}
+          <button className="btn-primary" disabled={!canRun} onClick={() => void run()}><Icon name={running ? "pending" : "flask"} size={16} />{running ? translateInterface("Running...") : compare ? translateInterface("Run comparison") : translateInterface("Run test")}</button>
         </div>
-        <details className="disclosure"><summary>{translateInterface("What a passing test shows")}<Icon name="chevron" size={16} /></summary><p className="disclosure-body help">{translateInterface("Basic inference test: verifies one prompt on the selected account and model. Success does not establish worker compatibility with tools, history, reasoning replay or streaming tool calls. Worker conformance requires a separate protocol test.")}</p></details>
+        {kind === "chat" && <details className="disclosure"><summary>{translateInterface("What a passing test shows")}<Icon name="chevron" size={16} /></summary><p className="disclosure-body help">{translateInterface("Basic inference test: verifies one prompt on the selected account and model. Success does not establish worker compatibility with tools, history, reasoning replay or streaming tool calls. Worker conformance requires a separate protocol test.")}</p></details>}
       </section>}
 
-    {!loading && targets.models.length > 0 && <div className={`test-results-grid ${compare ? "compare" : ""}`}>
-      {visibleResults.map((result, index) => <section className="panel test-result" key={index} aria-live="polite">
-        <div className="test-result-head">
-          <div className="cell-main"><strong>{result.label || (compare ? translateInterface(index === 0 ? "Target A" : "Target B") : translateInterface("Output"))}</strong>{result.route && <code className="test-result-route" title={result.route}>{result.route}</code>}</div>
-          <StateWord tone={tone(result.status)}>{translateInterface(result.status)}</StateWord>
-        </div>
-        {result.error && <div className="notice danger" role="alert"><Icon name="fail" /><div>{result.error}</div></div>}
-        {result.notice && <div className="notice warning" role="status"><Icon name="warn" /><div>{translateInterface(result.notice)}</div></div>}
-        {result.reasoning && <details className="disclosure test-reasoning">
-          <summary>{translateInterface("Reasoning received ({count} characters)", {count: result.reasoning.length})}<Icon name="chevron" size={16} /></summary>
-          <pre className="disclosure-body" data-testid="test-reasoning-output">{result.reasoning}</pre>
-        </details>}
-        <h3 className="test-output-heading">{translateInterface("Final answer")}</h3>
-        <pre className={`test-output ${result.output ? "" : "is-empty"}`}>{result.output || (
-          result.status === "Failed" || result.reasoning
-            ? translateInterface("No final answer was returned.")
-            : translateInterface("Output will stream here.")
-        )}</pre>
-        {result.status !== "Ready" && <dl className="facts test-metrics"><div><dt>{translateInterface("Latency")}</dt><dd>{result.latency == null ? translateInterface("Unknown") : translateInterface("{value} ms", {value: result.latency.toLocaleString(translateInterface.locale)})}</dd></div><div><dt>{translateInterface("TTFB")}</dt><dd>{result.ttfb == null ? translateInterface("Unknown") : translateInterface("{value} ms", {value: result.ttfb.toLocaleString(translateInterface.locale)})}</dd></div></dl>}
-      </section>)}
+    {!loading && all.models.length > 0 && <div className={`test-results-grid ${compare ? "compare" : ""}`}>
+      {visibleResults.map((result, index) => <ModelTestResult key={index} kind={kind} result={result} name={compare ? translateInterface(index === 0 ? "Target A" : "Target B") : translateInterface("Output")} />)}
     </div>}
+
+    {asking && <ConfirmDialog title={translateInterface(paid.length > 1 || chosen.length > 1 ? "Make two videos?" : "Make a video?")} tone="primary" confirmLabel={translateInterface("Make it")} onConfirm={() => void run(true)} onCancel={() => setAsking(false)}>
+      <p>{translateInterface("{provider} charges for each video, usually much more than for any other test. What it costs is on its price list.", { provider: new Intl.ListFormat(translateInterface.locale).format(paid) })}</p>
+    </ConfirmDialog>}
 
     <Section title={translateInterface("Recent model tests")} description={translateInterface("Tests from this page in the last 30 days. They count in the overview as Test requests.")}>
       {historyLoading ? <TableSkeleton label={translateInterface("Loading recent model tests")} columns={[translateInterface("Time"), translateInterface("Model"), translateInterface("Provider"), translateInterface("Source"), translateInterface("Tokens"), translateInterface("Cost"), translateInterface("Latency / TTFB"), translateInterface("Throughput"), translateInterface("Outcome")]} />
         : history.length === 0 ? <p className="help">{translateInterface("No tests yet. Run one above.")}</p> : <RecentActivity rows={history} />}
     </Section>
-    <RecordedComparison />
+    <RecordedComparison targets={all} />
   </div>;
 }

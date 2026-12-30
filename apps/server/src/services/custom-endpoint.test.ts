@@ -26,6 +26,11 @@ test("local policy permits LAN/loopback while keeping metadata and special desti
   }
   for (const address of ["168.63.129.16","fd00:ec2::254","fd20:ce::254","169.254.169.254","100.100.100.200","0.0.0.0","224.0.0.1","fe80::1","::ffff:127.0.0.1","::","2001:db8::1"]) expect(isAllowedEndpointAddress(address,true)).toBe(false);
 });
+test("an IPv4 provider behind NAT64 is judged by its IPv4 address, and only a public one passes", () => {
+  for (const address of ["64:ff9b::101:101", "64:FF9B::1.1.1.1"]) expect(isAllowedEndpointAddress(address, false)).toBe(true);
+  for (const address of ["64:ff9b::7f00:1", "64:ff9b::a00:1", "64:ff9b::a9fe:a9fe", "64:ff9b::a83f:8110", "64:ff9b:1::101:101"])
+    for (const local of [true, false]) expect(isAllowedEndpointAddress(address, local)).toBe(false);
+});
 test("schemes, credentials, queries and metadata cannot bypass endpoint policy", async () => {
   for (const url of ["file:///models", "ftp://127.0.0.1", "https://user:password@127.0.0.1", "http://169.254.169.254", "http://100.100.100.200", "http://127.0.0.1?token=fixture", "http://127.0.0.1#fragment"]) await expect(validateProviderEndpoint(url,true)).rejects.toThrow();
   await expect(validateProviderEndpoint("http://127.0.0.1",false)).rejects.toThrow();

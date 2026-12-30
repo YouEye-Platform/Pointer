@@ -269,6 +269,8 @@ describe.skipIf(!enabled)("model groups and provider availability PostgreSQL int
       name: "Existing link",
       modelGroupId: groupAId,
     });
+    // Being the default is changed at its own address: a change that names nothing this one knows is refused.
+    expect((await groupRequest(tokenA, `/${groupBId}`, { method: "PUT", body: JSON.stringify({ isDefault: true }) })).status).toBe(400);
     const changed = await groupRequest(tokenA, `/${groupBId}/set-default`, { method: "PUT", body: "{}" });
     expect(changed.status).toBe(200);
     const defaults = await db.select().from(schema.modelGroups)

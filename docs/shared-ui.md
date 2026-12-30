@@ -221,14 +221,32 @@ personal usage filters, grouping and request history. Filter responses are scope
 to the latest selection so a slower previous query cannot replace current data.
 Provider inventory failures remain independent of telemetry failures.
 
-Test model includes direct single/two-target inference and recorded statistical
-comparison of up to five model or provider IDs. Recorded comparison reads existing
-usage; it does not send prompts. IDs containing slashes remain encoded query
-values. Live tests retain their original provider-account selection and limits.
+Test model tries a model of any type the way an app would use it: a chat, a
+picture, a video, a voice, a clip turned into text, texts compared by an
+embedding or a re-ranking model, a yes-or-no question. One or two targets take
+the same task. A link can open it on a type and a model
+(`/test-model/<type>~<connection>~<model>`, one encoded segment). A video asks
+first when its provider charges for it, and the page follows it until the file is
+there; tests cannot be looked up again later. Live tests keep their
+provider-account selection and limits.
 
-Usage and request diagnostics are part of Overview; recorded comparison and the
-proxy test are part of Test model. Server telemetry and authorization are
-unchanged.
+Recording a clip and playing a sound or a video need the page's own permission
+from the host: `Permissions-Policy: microphone=(self)` and `blob:` in the
+`media-src` of its content policy. YouEye's Settings gives both from 0.14 on. On
+an older one the page takes a file instead of a recording, offers a download
+instead of playing, and says which YouEye the rest needs; every type can still be
+tested. The clip and every other request go through the host's management
+transport, whose limit is 8 MiB.
+
+Recorded comparison sets up to five models or providers beside each other by
+their recorded usage; it does not send prompts. IDs containing slashes remain
+encoded query values.
+
+Usage and request diagnostics are part of Overview; recorded comparison is part
+of Test model. Once something other than chat was used, Overview has a table of
+the usage by type, each in its own unit (tokens, pictures, seconds or minutes,
+characters, searches), and says for how many requests an amount or a cost is
+unknown. `/api/stats/summary` gives it as `jobs` and takes `kind` as a filter.
 
 Loading placeholders follow the content: model tables include their actual
 selected benchmark columns, grid view uses cards, Instances/API and API keys use

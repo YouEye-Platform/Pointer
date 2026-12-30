@@ -168,7 +168,7 @@ describe.skipIf(!enabled)("instance models served through an account, PostgreSQL
       body: JSON.stringify({ modelId: "other-model", providerId: otherProviderId, alias: "fixture coder" }),
     });
     expect(taken.status).toBe(409);
-    expect(await taken.json()).toEqual({ error: "Another model on this instance already has this name", code: "model_name_conflict" });
+    expect(await taken.json()).toEqual({ error: "Another model of this app already has this name", code: "model_name_conflict" });
     const [home] = await db.select({ id: schema.instanceModels.id }).from(schema.instanceModels)
       .where(and(eq(schema.instanceModels.instanceId, instanceId), eq(schema.instanceModels.modelId, "fixture-coder"), eq(schema.instanceModels.providerAccountId, homeAccountId)));
     const [unnamed] = await db.select({ id: schema.instanceModels.id }).from(schema.instanceModels)
@@ -280,7 +280,7 @@ describe.skipIf(!enabled)("instance models served through an account, PostgreSQL
     expect(stored?.alias).toBe("Seq Coder (Other kind)");
     const cleared = await send(`/models/${id}`, "PUT", { alias: "" });
     expect(cleared.status).toBe(409);
-    expect(await cleared.json()).toEqual({ error: "Another model on this instance already has this name", code: "model_name_conflict" });
+    expect(await cleared.json()).toEqual({ error: "Another model of this app already has this name", code: "model_name_conflict" });
 
     // The same with models switched on from the provider's list.
     const batch = (providerAccountId?: string) => send("/provider-models", "POST", { providerId: otherProviderId, ...(providerAccountId ? { providerAccountId } : {}), models: ["seq-batch"] });

@@ -46,6 +46,8 @@ src/
     Modal                           accessible dialog primitive
     ModelGroupStar                  anchored group/provider placement popover
     RecentActivity                 dashboard activity
+    ModelTestInputs                 what is asked of a model of each type; records or takes a clip
+    ModelTestResult                 what the model made, with Player for sound and video
     TestTargetPicker               Pointer server-discovered provider/model selection
     ThemeSelector                  Light, Dark, and System preference
   lib/
@@ -55,7 +57,8 @@ src/
     groups.ts                       Pointer server group summary/detail/entry response types
     stats.ts                        statistics response types
     store.ts                        auth hydration and local token state
-    test-model.ts                   direct-test response types
+    test-model.ts                   direct tests: targets by type, links, questions and answers
+    recording.ts                    a short clip from the microphone as WAV
 ```
 
 Model and provider display helpers may format dates, token counts, and known numeric values. They may

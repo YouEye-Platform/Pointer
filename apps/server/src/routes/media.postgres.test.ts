@@ -5,7 +5,7 @@ import { db, schema } from "../db";
 import { signJwt } from "../middleware/auth";
 import { enginePool, initialEngineConfig } from "../services/engine";
 import { drainUsageWrites } from "../services/usage-telemetry";
-import { MEDIA_BODY_LIMITS } from "./media";
+import { RELAY_BODY_LIMITS } from "./relay";
 
 const enabled = process.env.POINTER_ENGINE_POSTGRES_TEST === "1";
 if (enabled && !new URL(process.env.DATABASE_URL!).pathname.endsWith("/pointer_engine_test"))
@@ -119,9 +119,9 @@ check("media models: kinds listed, chat routes refuse them, a video job runs thr
   expect(chat.choices[0].message.content).toBe("fixture-chat");
   const refused = await json(await call("/v1/chat/completions", "POST", { model: "Film maker", messages: [{ role: "user", content: "hi" }] }, key), 400);
   expect(refused.error).toMatchObject({ code: "model_kind_mismatch", message: "Film maker makes videos; use /v1/videos" });
-  // Text to speech is listed but neither a chat route nor a media route serves it.
+  // A voice is no chat model either.
   expect((await json(await call("/v1/chat/completions", "POST", { model: "Voice", messages: [{ role: "user", content: "hi" }] }, key), 400)).error)
-    .toMatchObject({ code: "model_kind_mismatch", message: "Voice makes speech from text, which no route here serves yet" });
+    .toMatchObject({ code: "model_kind_mismatch", message: "Voice makes speech from text; use /v1/audio/speech" });
   expect((await json(await call("/v1/responses", "POST", { model: "Painter", input: "hi" }, key), 400)).error.message)
     .toBe("Painter makes images; use /v1/images/generations");
   expect((await call("/v1beta/models/Film%20maker:generateContent", "POST", { contents: [{ role: "user", parts: [{ text: "hi" }] }] }, key)).status).toBe(400);
@@ -131,17 +131,14 @@ check("media models: kinds listed, chat routes refuse them, a video job runs thr
   expect((await json(await call("/v1/videos", "POST", { model: "Writer", prompt: "a lighthouse" }, key), 400)).error.message)
     .toBe("Writer is a chat model; use /v1/chat/completions or /v1/responses");
   expect((await json(await call("/v1/images/generations", "POST", { model: "Film maker", prompt: "a lighthouse" }, key), 400)).error.message)
-    .toBe("Film maker is a video model; use /v1/videos");
-  // Image jobs go only through a usable OpenAI API key, and this owner has none: a custom endpoint's image model is refused.
-  expect((await json(await call("/v1/images/generations", "POST", { model: "Painter", prompt: "a lighthouse" }, key), 400)).error)
-    .toMatchObject({ code: "media_connection_unsupported", message: "Image jobs need an OpenAI API key connection" });
+    .toBe("Film maker makes videos; use /v1/videos");
   expect((await call("/v1/videos", "POST", { model: "studio/studio-video-1", prompt: "outside the group" }, key)).status).toBe(404);
   const form = new FormData();
   form.set("model", "whisper-1"); form.set("file", new Blob([new Uint8Array(16)], { type: "audio/wav" }), "a.wav");
   expect((await app.request("/v1/audio/transcriptions", { method: "POST", headers: { authorization: `Bearer ${key}` }, body: form })).status).toBe(404);
   const oversized = await app.request("/v1/audio/transcriptions", { method: "POST",
-    headers: { authorization: `Bearer ${key}`, "content-type": "multipart/form-data; boundary=x", "content-length": String(MEDIA_BODY_LIMITS.speech + 1) },
-    body: new Uint8Array(MEDIA_BODY_LIMITS.speech + 1) });
+    headers: { authorization: `Bearer ${key}`, "content-type": "multipart/form-data; boundary=x", "content-length": String(RELAY_BODY_LIMITS.speech + 1) },
+    body: new Uint8Array(RELAY_BODY_LIMITS.speech + 1) });
   expect(oversized.status).toBe(413);
   expect(seen.length).toBe(before);
 
@@ -184,11 +181,22 @@ check("image and transcription jobs go through the OpenAI API key: body relayed,
     if (response.status !== expected) throw new Error(`Expected ${expected}, received ${response.status}: ${JSON.stringify(payload)}`);
     return payload;
   };
-  // A stand-in for the OpenAI API that only lists models; the jobs themselves are answered below.
-  const openai = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: request => new URL(request.url).pathname === "/v1/models"
-    ? Response.json({ data: [{ id: "gpt-5.5" }] }) : new Response("not served", { status: 404 }) });
+  // A stand-in for the OpenAI API: its model list, and the jobs Pointer sends it itself.
+  const heard: { authorization: string | null; body: FormData }[] = [];
+  const sent: { path: string; body: unknown }[] = [];
+  const openai = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async request => {
+    const path = new URL(request.url).pathname;
+    if (path === "/v1/models") return Response.json({ data: [{ id: "gpt-5.5" }] });
+    if (path === "/v1/images/generations") {
+      sent.push({ path, body: await request.json() });
+      return Response.json({ created: 1, data: [{ b64_json: "aW1hZ2U=" }], usage: { input_tokens: 7, output_tokens: 11, total_tokens: 18 } });
+    }
+    if (path !== "/v1/audio/transcriptions") return new Response("not served", { status: 404 });
+    heard.push({ authorization: request.headers.get("authorization"), body: await request.formData() as FormData });
+    return Response.json({ text: "hello", usage: { type: "tokens", input_tokens: 5, output_tokens: 1, total_tokens: 6 } });
+  } });
 
-  try {
+  {
     // The engine's ChatGPT connection (`openai`) is there on every instance but is not offered and never usable:
     // a custom model on it is refused, and it gets no account models.
     expect((await call("/api/connections/custom-models", "POST", { provider: "openai", modelId: "gpt-image-1" })).status).toBe(403);
@@ -210,8 +218,6 @@ check("image and transcription jobs go through the OpenAI API key: body relayed,
       .json() as { name: string; disabled?: boolean }[];
     expect(rows.find(row => row.name === "openai")?.disabled).toBe(true);
     expect((await json(await call("/api/connections/providers"), 200) as { name: string }[]).map(row => row.name)).toContain("openai-apikey");
-  } finally {
-    await openai.stop(true);
   }
   const [account] = await db.select().from(schema.providerAccounts).where(and(eq(schema.providerAccounts.userId, owner), eq(schema.providerAccounts.engineProvider, "openai-apikey")));
   const models = await db.select().from(schema.providerModels).where(eq(schema.providerModels.providerId, account!.providerId));
@@ -224,25 +230,14 @@ check("image and transcription jobs go through the OpenAI API key: body relayed,
   const instance = await json(await call("/api/instances", "POST", { name: "Key media app", modelGroupId: group.id }), 201);
   const key = (await json(await call("/api/keys", "POST", { instanceId: instance.id }), 201)).key as string;
 
-  // The key is a stand-in, so the engine call itself is one too: it keeps what Pointer sends and answers as the
-  // provider would.
-  const sent: { path: string; body: unknown; contentType: string | null }[] = [];
-  const run = spyOn(enginePool, "run").mockImplementation(async (_owner, _config, action) => action({
-    inference: async (path: string, init: RequestInit = {}) => {
-      const request = new Request("http://engine.test", { method: init.method, headers: init.headers, body: init.body });
-      const type = request.headers.get("content-type");
-      sent.push({ path, contentType: type, body: type?.startsWith("multipart/form-data") ? await request.formData() : await request.json() });
-      return path === "/v1/images/generations"
-        ? Response.json({ created: 1, data: [{ b64_json: "aW1hZ2U=" }], usage: { input_tokens: 7, output_tokens: 11, total_tokens: 18 } })
-        : Response.json({ text: "hello", usage: { type: "tokens", input_tokens: 5, output_tokens: 1, total_tokens: 6 } });
-    },
-  } as never));
+  // Neither job takes an engine: nobody else's chat waits for a picture.
+  const run = spyOn(enginePool, "run");
   try {
     const image = await json(await call("/v1/images/generations", "POST", { model: "Painter", prompt: "a lighthouse", user: "alice" }, key), 200);
     expect(image.data[0].b64_json).toBe("aW1hZ2U=");
     expect(sent[0]!.path).toBe("/v1/images/generations");
     const imageBody = sent[0]!.body as { model: string; prompt: string; user: string };
-    // The bare model of the connection the engine uses; the caller's user scoped to the instance.
+    // The provider's own name of the model; the caller's user scoped to the instance.
     expect(imageBody).toMatchObject({ model: "gpt-image-1", prompt: "a lighthouse" });
     expect(typeof imageBody.user).toBe("string");
     expect(imageBody.user).not.toBe("alice");
@@ -250,21 +245,30 @@ check("image and transcription jobs go through the OpenAI API key: body relayed,
     const audio = new Uint8Array([82, 73, 70, 70, 1, 2, 3, 4]);
     const form = new FormData();
     form.set("model", "Listener"); form.set("user", "alice"); form.set("language", "en");
+    form.set("temperature", "0.2"); form.set("response_format", "verbose_json");
+    form.append("timestamp_granularities[]", "word"); form.append("timestamp_granularities[]", "segment");
     form.set("file", new Blob([audio], { type: "audio/wav" }), "clip.wav");
     const transcription = await app.request("/v1/audio/transcriptions", { method: "POST", headers: { authorization: `Bearer ${key}` }, body: form });
     expect(await json(transcription, 200)).toMatchObject({ text: "hello" });
-    expect(sent[1]!.path).toBe("/v1/audio/transcriptions");
-    expect(sent[1]!.contentType).toStartWith("multipart/form-data; boundary=");
-    const relayed = sent[1]!.body as FormData;
+    // Pointer sent both to the provider itself, with the connection's key; the engine took no part.
+    expect(run).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(1);
+    expect(heard).toHaveLength(1);
+    expect(heard[0]!.authorization).toBe("Bearer fixture-openai-key");
+    const relayed = heard[0]!.body;
     // The form is rebuilt: model replaced, every other field and the file kept, user scoped.
     expect(relayed.get("model")).toBe("whisper-1");
     expect(relayed.get("language")).toBe("en");
+    expect(relayed.get("temperature")).toBe("0.2");
+    expect(relayed.get("response_format")).toBe("verbose_json");
+    expect(relayed.getAll("timestamp_granularities[]")).toEqual(["word", "segment"]);
     expect(relayed.get("user")).toBe(imageBody.user);
     const file = relayed.get("file") as File;
     expect(file.name).toBe("clip.wav");
     expect(new Uint8Array(await file.arrayBuffer())).toEqual(audio);
   } finally {
     run.mockRestore();
+    await openai.stop(true);
   }
 
   await drainUsageWrites();

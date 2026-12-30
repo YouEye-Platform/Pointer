@@ -31,7 +31,7 @@ interface BenchmarkSourcesResponse {
   sources: BenchmarkSource[];
 }
 
-const COUNT_LABELS: Record<string, string> = { users: "Users", providers: "Providers", instances: "Instances", apiKeys: "API keys", usageRows: "Usage records" };
+const COUNT_LABELS: Record<string, string> = { users: "Users", providers: "Providers", instances: "Apps", apiKeys: "API keys", usageRows: "Usage records" };
 const SETTINGS = [
   { key: "source_refresh_hours", text: "Benchmark refresh (hours)", hint: "How often benchmark and model data is fetched again." },
   { key: "balance_refresh_minutes", text: "Balance check (minutes)", hint: "How often provider balances and quotas are read." },

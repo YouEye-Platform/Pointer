@@ -10,6 +10,8 @@ import { enginePool, initialEngineConfig } from "../services/engine";
 import { ContinuationScope } from "../services/engine-continuation";
 import { projectEngineResponse } from "../services/engine-response";
 import { engineRequestBoundaryError, normalizeEngineInput } from "../services/engine-request";
+import { keyStateOf } from "../services/key-answer";
+import { noteKeyState } from "../services/key-state";
 import { recordUsage } from "../services/usage-telemetry";
 import {projectEngineAttempts, type EngineFailureReceipt} from "../services/engine-failure-receipt";
 import { allowLongLivedStream, type PointerRuntimeBindings } from "../http-runtime";
@@ -71,7 +73,7 @@ export async function forwardInference(c: Context<InferenceEnv>, path: string, a
       return fail(404, "model_not_found", "This instance has no connected route for that model");
     // Chat, messages and Gemini routes serve chat models only; a media model is
     // named with the route that serves it.
-    const refusal = chatRouteRefusal(body.model as string, route.kind);
+    const refusal = chatRouteRefusal(body.model as string, route.kinds, route.modelKinds);
     if (refusal) return fail(400, "model_kind_mismatch", refusal);
     const authorized = await authorizedTargets(route, apiKey);
     if (authorized === "connection_unavailable") return fail(403, "connection_unavailable", "The selected connection is unavailable");
@@ -96,7 +98,7 @@ export async function forwardInference(c: Context<InferenceEnv>, path: string, a
     const started = performance.now();
     const usageContext = { requestId, apiKeyId: apiKey.id, userId: apiKey.userId,
       instanceId: apiKey.instanceId, modelId: route.modelId, catalogEntityId: route.catalogEntityId,
-      providerId: route.combo ? "group-routing" : route.providerId, providerAccountId: route.combo ? null : account.id, source: apiKey.usageSource ?? "proxy" as const };
+      providerId: route.combo ? "group-routing" : route.providerId, providerAccountId: route.combo ? null : account.id, source: apiKey.usageSource ?? "proxy" as const, kind: "chat" as const };
     let recorded = false;
     let engineObservation: Parameters<typeof projectEngineResponse>[3];
     let readEngineAttempts: ((receipt:EngineFailureReceipt)=>Promise<EngineFailureReceipt>) | undefined;
@@ -130,7 +132,7 @@ export async function forwardInference(c: Context<InferenceEnv>, path: string, a
           }
         }
         return engine.inference("/v1" + path, {
-          method: "POST", headers: scope.requestHeaders(c.req.raw.headers, requestId), body: JSON.stringify(body), signal: c.req.raw.signal,
+          method: "POST", headers: scope.requestHeaders(c.req.raw.headers, path, body), body: JSON.stringify(body), signal: c.req.raw.signal,
         });
       });
       const ttfb = Math.round(performance.now() - started);
@@ -139,6 +141,8 @@ export async function forwardInference(c: Context<InferenceEnv>, path: string, a
         if (path === "/messages/count_tokens") return;
         const status = usage.cancelled ? 499 : response.status >= 400 ? response.status
           : usage.failed || !usage.complete ? 502 : response.status;
+        // A routing rule tries several connections and does not say which one answered.
+        if (!route.combo && !usage.cancelled) noteKeyState(account.userId, account.engineProvider!, usage.keyRefused ? "refused" : keyStateOf(status, { code: usage.errorCode }));
         recordUsage(usageContext, usage.input, usage.output, status, Math.round(performance.now() - started), ttfb,
           apiKey.usageSource, { cachedTokens: usage.cached ?? undefined, reasoningTokens: usage.reasoning ?? undefined,
             cacheReadTokens: usage.cacheRead ?? undefined, cacheCreationTokens: usage.cacheCreation ?? undefined,

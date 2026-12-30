@@ -4,11 +4,15 @@ import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, schema } from "../db";
 import { enginePool, initialEngineConfig } from "./engine";
-import { stageProviderInventorySnapshot, reconcileCatalog } from "./catalog-reconciliation";
+import { acquireCatalogWriteLock, holdCatalogRebuild, scheduleCatalogReconciliation, stageProviderInventorySnapshot } from "./catalog-reconciliation";
 import { invalidateModelResolutionCache } from "./model-resolution";
+import { resolveModelKinds } from "./model-kind";
+import type { ListedModel } from "./provider-models";
 import { sourceSync } from "./source-sync";
-import { engineModelMetadata } from "./engine-model-metadata";
-import { alignMediaDefault, engineOffer, removeUnofferedConnections, usableConnections } from "./engine-connections";
+import { engineModelMetadata, storedKindEvidence } from "./engine-model-metadata";
+import { modelTypes } from "./model-types";
+import { readOwnerLists, rememberedList, saveListFingerprint } from "./provider-lists";
+import { alignMediaDefault, engineOffer, refreshEngineModels, removeUnofferedConnections, usableConnections } from "./engine-connections";
 
 const providerSchema = z.object({
   name: z.string().min(1), adapter: z.string(), baseUrl: z.string(),
@@ -48,10 +52,15 @@ async function referenceOutputModalities(): Promise<(id: string) => string[] | u
   };
 }
 
+const storedVoices = (raw: unknown) => {
+  const voices = (raw as { voices?: unknown } | null | undefined)?.voices;
+  return Array.isArray(voices) ? voices.filter((voice): voice is string => typeof voice === "string") : undefined;
+};
 const identity = (prefix: string, ...parts: string[]) =>
   prefix + createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32);
 
-const ownerSyncs = new Map<string, Promise<unknown>>();
+/** Each owner's sync under way, until its models are saved. It never rejects. */
+const ownerSyncs = new Map<string, Promise<void>>();
 
 /** Told by each sync, once the models are saved, which of the owner's usable connections had none, and when the engine
  *  had given its list (app providers register here). */
@@ -59,18 +68,31 @@ type SyncHook = (owner: string, empty: readonly string[], listed: number) => voi
 const syncHooks: SyncHook[] = [];
 export function onCatalogSync(hook: SyncHook) { syncHooks.push(hook); }
 
-/** Project non-secret engine inventory into Pointer's catalog and account scopes. `onRead`: the engine is no longer needed. */
-export function syncEngineCatalog(owner: string, includeReference = true, onRead?: () => void) {
-  // Keep discovery and its publication in order for this owner. An older sync must not overwrite a newer snapshot.
+/**
+ * Project non-secret engine inventory into Pointer's catalog and account scopes. Settles once a catalog rebuild with
+ * this inventory is done. `onRead`: the engine is no longer needed. `onSaved`: the models are saved and only the
+ * rebuild, which serves everyone who waits for one, is still to come. `changed`: connections whose list the engine reads
+ * again first.
+ */
+export function syncEngineCatalog(owner: string, includeReference = true, onRead?: () => void, onSaved?: () => void,
+  changed: readonly string[] = []) {
+  // Keep discovery and what it saves in order for this owner. An older sync must not overwrite a newer snapshot. The
+  // rebuild is not part of that: it reads what is saved by then, whoever saved it.
   const previous = ownerSyncs.get(owner);
-  const sync = (previous ? previous.catch(() => undefined) : Promise.resolve())
-    .then(() => syncOwnerInventory(owner, includeReference, onRead))
-    .finally(() => { if (ownerSyncs.get(owner) === sync) ownerSyncs.delete(owner); });
-  ownerSyncs.set(owner, sync);
-  return sync;
+  const inventory = (previous ?? Promise.resolve()).then(() => syncOwnerInventory(owner, onRead, changed));
+  const saved = inventory.then(() => undefined, () => undefined).finally(() => { if (ownerSyncs.get(owner) === saved) ownerSyncs.delete(owner); });
+  ownerSyncs.set(owner, saved);
+  return inventory.then(result => publishInventory(result, includeReference, onSaved));
 }
 
-async function syncOwnerInventory(owner: string, includeReference: boolean, onRead?: () => void) {
+/** Until the owner's sync that is under way, if any, has saved what it read, or failed. */
+export const ownerSyncSaved = (owner: string): Promise<void> => ownerSyncs.get(owner) ?? Promise.resolve();
+/** Whether a sync of the owner that starts now would first wait for another. */
+export const ownerSyncUnderWay = (owner: string): boolean => ownerSyncs.has(owner);
+
+type SavedInventory = { connections: number; models: number; release: () => void };
+
+async function syncOwnerInventory(owner: string, onRead: (() => void) | undefined, changedLists: readonly string[]): Promise<SavedInventory> {
   let listed = 0;
   // Hold one engine lease while gathering both projections, including response
   // consumption. Invalid or failed discovery never erases the previous inventory.
@@ -95,6 +117,9 @@ async function syncOwnerInventory(owner: string, includeReference: boolean, onRe
       if (!models.ok) { await models.body?.cancel(); throw new Error("Model discovery failed"); }
       return z.array(modelSchema).parse(await models.json());
     };
+    // One the engine cannot read keeps its last list there.
+    const refreshed: string[] = [];
+    for (const name of changedLists) if (usable.get(name) && await refreshEngineModels(engine, name).catch(() => false)) refreshed.push(name);
     let modelRows = await readModels();
     listed = Date.now();
     // Pointer groups alone decide which routes an app can use. The private
@@ -111,14 +136,24 @@ async function syncOwnerInventory(owner: string, includeReference: boolean, onRe
       changed = true;
     }
     if (changed) modelRows = await readModels();
-    return Response.json({ providers: providerRows, models: modelRows, usable: [...usable].filter(([, value]) => value).map(([name]) => name) });
+    return Response.json({ providers: providerRows, models: modelRows, refreshed, usable: [...usable].filter(([, value]) => value).map(([name]) => name) });
   });
-  const discovered = await inventory.json() as {
-    providers: z.infer<typeof providerSchema>[]; models: z.infer<typeof modelSchema>[]; usable: string[];
-  };
+  const discovered = await inventory.json() as DiscoveredInventory;
   onRead?.();
+  // A rebuild that has not started takes these models along.
+  const release = holdCatalogRebuild();
+  try {
+    return { ...await saveInventory(owner, discovered, listed), release };
+  } catch (error) { release(); throw error; }
+}
+
+type DiscoveredInventory = { providers: z.infer<typeof providerSchema>[]; models: z.infer<typeof modelSchema>[]; usable: string[]; refreshed: string[] };
+
+async function saveInventory(owner: string, discovered: DiscoveredInventory, listed: number) {
   const usableNames = new Set(discovered.usable);
-  const referenceOutput = await referenceOutputModalities();
+  // Each connection's own list, read without the engine: what it says its models do, and the ones the engine hides. Also
+  // of one that is not usable: some show their list without a key, and one taken note of wakes no engine again.
+  const [referenceOutput, types, lists] = await Promise.all([referenceOutputModalities(), modelTypes(), readOwnerLists(owner, discovered.providers.map(row => row.name))]);
   let count = 0;
   for (const provider of discovered.providers) {
     // Custom endpoints with the same short name can represent different owners'
@@ -131,9 +166,14 @@ async function syncOwnerInventory(owner: string, includeReference: boolean, onRe
     const providerId = bound?.providerId ?? identity("ep_", owner, provider.name);
     const accountId = bound?.id ?? identity("pa_", owner, provider.name);
     // A connection that is not usable keeps its model identities (saved groups keep their entries) but offers none.
-    const models = usableNames.has(provider.name) ? discovered.models.filter(row => row.provider === provider.name && !row.disabled) : [];
+    const models: z.infer<typeof modelSchema>[] = usableNames.has(provider.name)
+      ? discovered.models.filter(row => row.provider === provider.name && !row.disabled) : [];
+    const list = lists.get(provider.name);
+    const listed = new Map(list?.map(model => [model.id, model]));
     const records = await db.transaction(async tx => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"engine-catalog:" + owner}))`);
+      // A catalog rebuild writes everyone's models in an order of its own.
+      await acquireCatalogWriteLock(tx);
       if (!bound) await tx.insert(schema.providers).values({
         id: providerId, name: provider.name, type: "openai-compatible", baseUrl: provider.baseUrl,
         status: provider.disabled ? "disabled" : "active", isBuiltin: false,
@@ -148,19 +188,42 @@ async function syncOwnerInventory(owner: string, includeReference: boolean, onRe
         .where(eq(schema.providerAccounts.id, accountId));
       const previousModels = await tx.select({ model: schema.providerModels })
         .from(schema.providerModels).where(eq(schema.providerModels.providerId, providerId));
+      const previousAvailable = new Set((await tx.select({ id: schema.providerAccountModels.providerModelId }).from(schema.providerAccountModels)
+        .where(eq(schema.providerAccountModels.providerAccountId, accountId))).map(row => row.id));
+      const retained = new Map(previousModels.map(row => [row.model.providerModelId, row.model]));
+      const evidence = (id: string) => {
+        const { corrected, stated } = storedKindEvidence(retained.get(id)?.rawMetadata);
+        // A list that could not be read leaves what it last said.
+        return { id, corrected, stated: list ? listed.get(id)?.kinds : stated, typed: types(id), outputModalities: referenceOutput(id) };
+      };
+      // A model the engine hides is added when it does something besides chat: the engine knows best what chats.
+      const present = new Set(models.map(model => model.id));
+      const hidden = !usableNames.has(provider.name) ? [] : list
+        ? list.filter(model => !present.has(model.id) && resolveModelKinds(evidence(model.id)).some(kind => kind !== "chat"))
+        : previousModels.filter(({ model }) => !present.has(model.providerModelId) && previousAvailable.has(model.id)
+          && (model.rawMetadata as { ownList?: unknown } | null)?.ownList === true)
+          .map(({ model }): ListedModel => ({ id: model.providerModelId, name: model.displayName ?? undefined, contextWindow: model.contextWindow ?? undefined }));
+      const own = new Set(hidden.map(model => model.id));
+      const offered = [...models, ...hidden.map(model => ({ provider: provider.name, id: model.id, namespaced: `${provider.name}/${model.id}`,
+        ...(model.name ? { displayName: model.name } : { displayNameSource: "fallback" }),
+        ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}) }) as z.infer<typeof modelSchema>)];
       // Replace availability only after a successful complete engine discovery.
       // Keep provider model identities so saved groups survive disappearance.
       await tx.delete(schema.providerAccountModels).where(eq(schema.providerAccountModels.providerAccountId, accountId));
       const records = [];
-      for (const model of models) {
-        const retained = previousModels.find(row => row.model.providerModelId === model.id)?.model;
-        const id = retained?.id ?? identity("pm_", providerId, model.namespaced);
+      for (const model of offered) {
+        const kinds = evidence(model.id);
+        // Live voice and music have no route here.
+        if (!resolveModelKinds(kinds).length) continue;
+        const kept = retained.get(model.id);
+        const id = kept?.id ?? identity("pm_", providerId, model.namespaced);
+        const voices = list ? listed.get(model.id)?.voices : storedVoices(kept?.rawMetadata);
         const values = {
-          id, providerId, modelId: retained?.modelId ?? model.namespaced, providerModelId: model.id,
+          id, providerId, modelId: kept?.modelId ?? model.namespaced, providerModelId: model.id,
           displayName: modelLabel(model), contextWindow: model.contextWindow ?? null,
           maxOutput: model.maxOutputTokens ?? null, supportsVision: model.inputModalities?.includes("image") ?? false,
           supportsTools: model.supportsTools ?? null,
-          rawMetadata: engineModelMetadata(model, { outputModalities: referenceOutput(model.id) }),
+          rawMetadata: engineModelMetadata(model, { ...kinds, voices, ownList: own.has(model.id) }),
         };
         await tx.insert(schema.providerModels).values(values)
           .onConflictDoUpdate({ target: schema.providerModels.id, set: values });
@@ -177,6 +240,10 @@ async function syncOwnerInventory(owner: string, includeReference: boolean, onRe
       }
       return records;
     });
+    // A list that changed counts as taken only once the engine has read it again too: until then it may have answered
+    // from its older one, and the next round has to come back for the rest.
+    if (list && (!usableNames.has(provider.name) || discovered.refreshed.includes(provider.name) || await rememberedList(accountId, list) !== "other"))
+      await saveListFingerprint(accountId, list);
     if (records.length) {
       await stageProviderInventorySnapshot({ providerId, providerName: provider.name, sourceUrl: provider.baseUrl, records });
       count += records.length;
@@ -190,10 +257,16 @@ async function syncOwnerInventory(owner: string, includeReference: boolean, onRe
   for (const account of prior) if (!names.has(account.engineProvider!))
     await db.update(schema.providerAccounts).set({ status: "disabled", updatedAt: new Date() })
       .where(eq(schema.providerAccounts.id, account.id));
-  let catalogWarning: string | undefined;
   const empty = discovered.usable.filter(name => !discovered.models.some(row => row.provider === name && !row.disabled));
   if (empty.length) for (const hook of syncHooks) hook(owner, empty, listed);
+  return { connections: discovered.providers.length, models: count };
+}
+
+async function publishInventory({ connections, models, release }: SavedInventory, includeReference: boolean, onSaved?: () => void) {
+  let catalogWarning: string | undefined;
   if (includeReference) {
+    // Reading the sources can take long; others' rebuilds do not wait for it.
+    release();
     // Reference metadata and benchmark evidence are one catalog, including on
     // installations that deliberately turn periodic background jobs off.
     const states = await sourceSync.states();
@@ -207,7 +280,10 @@ async function syncOwnerInventory(owner: string, includeReference: boolean, onRe
     }
     if (failures.length) catalogWarning = `Connected models refreshed. Catalog sources unavailable: ${failures.join(", ")}. Previously saved evidence is retained.`;
   }
-  if (count || includeReference) await reconcileCatalog();
+  const rebuilt = models || includeReference ? scheduleCatalogReconciliation() : undefined;
+  release();
+  onSaved?.();
+  await rebuilt;
   invalidateModelResolutionCache();
-  return { connections: discovered.providers.length, models: count, ...(catalogWarning ? { catalogWarning } : {}) };
+  return { connections, models, ...(catalogWarning ? { catalogWarning } : {}) };
 }

@@ -5,7 +5,7 @@ const isoDay = (time: number) => new Date(time).toISOString().slice(0, 10);
 
 /** Usage on scattered days of the last 90, a provider known by its engine name, and request outcomes
  *  as the server records them. */
-async function mockOverview(page: Page) {
+async function mockOverview(page: Page, more: { jobs?: object[]; recent?: object[] } = {}) {
   const now = Date.now();
   const daily = [89, 60, 31, 30, 12, 3, 0].map((ago, index) => ({ date: isoDay(now - ago * DAY), requests: 3 + index * 5, successful: 2 + index * 5, cost: 0.5, inputTokens: 1000, outputTokens: 500, successRate: 90 }));
   const recent = ["client_abort", "incomplete_stream", "upstream_error", "success"].map((outcome, index) => ({
@@ -17,7 +17,7 @@ async function mockOverview(page: Page) {
     days: 90, sample: { requests: 120, confidence: "high" },
     totals: { requests: 120, successful: 119, errors: 1, successRate: 99.2, totalCost: 3.5, knownCostSamples: 1, inputTokens: 7000, outputTokens: 3500, cachedTokens: 0 },
     latency: { samples: 120, p50: 900, p95: 2100, p99: 4000, avg: 1000 }, ttfb: { samples: 120, p50: 300, p95: 800 },
-    throughput: { samples: 120, avg: 40, p50: 38 }, daily, recent,
+    throughput: { samples: 120, avg: 40, p50: 38 }, daily, recent: [...recent, ...(more.recent ?? []).map(row => ({ ...recent[3], ...row }))], jobs: more.jobs,
   };
   await page.addInitScript(() => localStorage.setItem("pointer_token", "fixture-only-jwt"));
   await page.route("**/api/**", async route => {
@@ -37,6 +37,40 @@ async function mockOverview(page: Page) {
     return route.fulfill({ status: 404, json: { error: "Unexpected fixture operation" } });
   });
 }
+
+test("usage of every type is in its own unit, and a cost nobody gave is unknown", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const job = { requests: 4, successful: 4, unmeasured: 0, inputTokens: 0, outputTokens: 0, totalCost: null, knownCostSamples: 0 };
+  await mockOverview(page, {
+    jobs: [{ ...job, kind: "speech", unit: "seconds", quantity: 90, unmeasured: 1 }, { ...job, kind: "image", unit: "pictures", quantity: 5, totalCost: 0.084, knownCostSamples: 2 },
+      { ...job, kind: "tts", unit: "characters", quantity: 1 }, { ...job, kind: "chat", unit: "tokens", quantity: null, unmeasured: 4, inputTokens: 7000, outputTokens: 3500, totalCost: 3.5, knownCostSamples: 4 }],
+    recent: [{ id: "picture", modelId: "painter", kind: "image", unit: "pictures", quantity: 1, costUsd: null, inputTokens: 0, outputTokens: 0 },
+      { id: "refused", modelId: "voice", kind: "tts", unit: "characters", quantity: null, outcome: "upstream_error", statusCode: 500 }],
+  });
+  const asked: string[] = [];
+  page.on("request", request => { if (request.url().includes("/api/stats/")) asked.push(new URL(request.url()).searchParams.get("kind") ?? ""); });
+  await page.goto("/dashboard");
+  const types = page.locator("#types tbody tr");
+  await expect(types).toHaveCount(4);
+  await expect(types.nth(0)).toContainText("7K in, 3.5K out");
+  await expect(types.nth(1)).toContainText("5 pictures");
+  await expect(types.nth(1)).toContainText("$0.084Unknown for 2");
+  await expect(types.nth(2)).toContainText("1.5 minutesUnknown for 1");
+  await expect(types.nth(3)).toContainText("1 character");
+  await expect(types.nth(3)).toContainText("Unknown");
+
+  const recent = page.locator("#recent tbody tr");
+  await expect(recent.filter({ hasText: "painter" })).toContainText("OpenRouter, Images");
+  await expect(recent.filter({ hasText: "painter" }).locator('[data-label="Amount"]')).toHaveText("1 picture");
+  await expect(recent.filter({ hasText: "painter" }).locator('[data-label="Cost"]')).toHaveText("Unknown");
+  await expect(recent.filter({ hasText: "voice" }).locator('[data-label="Amount"]')).toHaveText("–");
+  await expect(recent.first().locator('[data-label="Amount"]')).toHaveText("123,456 / 7,890 tokens");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+
+  await types.nth(1).getByRole("button", { name: "Images" }).click();
+  await expect(page.locator("#breakdown").getByLabel("Type")).toHaveValue("image");
+  await expect.poll(() => asked.filter(kind => kind === "image").length).toBe(2);
+});
 
 /** The visible dates under the chart: none overlaps another, and all stay inside the chart. */
 async function axisDates(page: Page) {
