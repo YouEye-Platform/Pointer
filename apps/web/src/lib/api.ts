@@ -120,10 +120,11 @@ export async function streamModelTest(
     onDone: (finishReason: string | null) => void;
     onError: (message: string) => void;
   },
+  signal?: AbortSignal,
 ) {
   const token = getToken();
   const response = await pointerFetch("/api/test-model", {
-    method: "POST",
+    method: "POST", signal,
     headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify({ ...body, stream: true }),
   });

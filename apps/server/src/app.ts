@@ -21,13 +21,16 @@ import connectionsRoutes from "./routes/connections";
 import instancesRoutes from "./routes/instances";
 import keysRoutes from "./routes/keys";
 import modelGroupsRoutes from "./routes/model-groups";
-import modelsRoutes from "./routes/models";
+import modelsRoutes, { modelInfoRoutes } from "./routes/models";
 import platformRoutes from "./routes/platform";
 import providersRoutes from "./routes/providers";
 import providerAccountsRoutes from "./routes/provider-accounts";
 import googleProxyRoutes from "./routes/google";
 import inferenceRoutes from "./routes/inference";
-import mediaRoutes from "./routes/media";
+import relayVideoRoutes from "./routes/relay-videos";
+import relayRoutes from "./routes/relay";
+import relayImageRoutes from "./routes/relay-images";
+import relayQuestionRoutes from "./routes/relay-questions";
 import sourcesRoutes from "./routes/sources";
 import statsRoutes from "./routes/stats";
 import testModelRoutes from "./routes/test-model";
@@ -237,9 +240,16 @@ function mountManagementRoutes(app: Hono<AppEnv>) {
 function mountInferenceRoutes(app: Hono<AppEnv>) {
   app.use("/v1/*", gatewayRequestIdMiddleware());
   app.use("/v1beta/*", gatewayRequestIdMiddleware());
+  app.use("/model/*", gatewayRequestIdMiddleware());
   app.route("/v1", modelsRoutes);
+  // LiteLLM's proxy answers it at both addresses.
+  app.route("/v1", modelInfoRoutes);
+  app.route("/", modelInfoRoutes);
   app.route("/v1", inferenceRoutes);
-  app.route("/v1", mediaRoutes);
+  app.route("/v1", relayVideoRoutes);
+  app.route("/v1", relayRoutes);
+  app.route("/v1", relayImageRoutes);
+  app.route("/v1", relayQuestionRoutes);
   app.route("/v1beta", googleProxyRoutes);
 }
 

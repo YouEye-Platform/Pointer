@@ -4,6 +4,7 @@ import { z } from "zod";
 import { db, schema } from "../db";
 import { eq, and, inArray, isNull, ne, sql } from "drizzle-orm";
 import { authMiddleware, type AuthUser } from "../middleware/auth";
+import { notTestInstance } from "../services/model-tests";
 import { directModelAlias, invalidateModelResolutionCache, loadRouteLabels } from "../services/model-resolution";
 import {
   isReservedModelAlias,
@@ -59,7 +60,7 @@ function sameRoute(instanceId: string, modelId: string, providerId: string, prov
     providerAccountId ? eq(schema.instanceModels.providerAccountId, providerAccountId) : isNull(schema.instanceModels.providerAccountId),
   );
 }
-const nameInUse = { error: "Another model on this instance already has this name", code: "model_name_conflict" } as const;
+const nameInUse = { error: "Another model of this app already has this name", code: "model_name_conflict" } as const;
 
 async function routeLabel(providerId: string, providerAccountId: string | null) {
   return (await loadRouteLabels([{ providerId, providerAccountId }]))(providerId, providerAccountId);
@@ -101,7 +102,7 @@ app.get("/", async (c) => {
     .from(schema.instances)
     .where(
       and(
-        eq(schema.instances.userId, user.id),
+        eq(schema.instances.userId, user.id), notTestInstance,
         ...(includeArchived ? [] : [ne(schema.instances.state, "archived")])
       )
     );

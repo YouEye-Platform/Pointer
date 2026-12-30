@@ -79,7 +79,7 @@ describe.skipIf(!enabled)("schema 1 amendments, PostgreSQL integration", () => {
     try {
       await client.begin(async (sql) => {
         await sql.unsafe("DROP TABLE managed_app_provider_people; DROP TABLE managed_app_providers");
-        expect((await pendingSchemaAmendments(sql)).map((amendment) => amendment.name)).toEqual(["managed_app_providers"]);
+        expect((await pendingSchemaAmendments(sql)).map((amendment) => amendment.name)).toEqual(["managed_app_providers", "model_group_jobs"]);
         for (const amendment of await pendingSchemaAmendments(sql)) await amendment.apply(sql);
         expect(await pendingSchemaAmendments(sql)).toEqual([]);
         await sql`INSERT INTO users (id, kind, name, role) VALUES (${`${prefix}-service`}, 'service', 'YouEye', 'admin')`;
@@ -99,6 +99,90 @@ describe.skipIf(!enabled)("schema 1 amendments, PostgreSQL integration", () => {
         // A person's removal takes their rows with it.
         await sql`DELETE FROM users WHERE id = ${`${prefix}-person`}`;
         expect(await sql`SELECT 1 FROM managed_app_provider_people WHERE provider_id = ${`${prefix}-app`}`).toHaveLength(0);
+        throw rolledBack;
+      }).catch((error) => { if (error !== rolledBack) throw error; });
+      expect(await pendingSchemaAmendments(client)).toEqual([]);
+    } finally {
+      await client.end();
+    }
+  });
+
+  test("a schema 1 database from an older release gets one list per job, and keeps every group entry", async () => {
+    assertCatalogPostgresTestDatabase();
+    const client = createPostgresClient(process.env.DATABASE_URL!, 1);
+    try {
+      await client.begin(async (sql) => {
+        await sql.unsafe(`DROP TABLE embedding_uses;
+          ALTER TABLE model_group_entries DROP COLUMN kinds, DROP COLUMN voice;
+          ALTER TABLE managed_app_provider_people DROP COLUMN filled`);
+        expect((await pendingSchemaAmendments(sql)).map((amendment) => amendment.name)).toEqual(["model_group_jobs"]);
+        await sql`INSERT INTO users (id, email, name, password_hash, role) VALUES (${`${prefix}-user`}, ${`${prefix}@example.test`}, 'Amendment', 'not-used', 'user')`;
+        await sql`INSERT INTO providers (id, name, type, base_url) VALUES (${`${prefix}-endpoint`}, 'Amendment Endpoint', 'openai-compatible', 'https://endpoint.example.test/v1')`;
+        await sql`INSERT INTO model_groups (id, user_id, name) VALUES (${`${prefix}-group`}, ${`${prefix}-user`}, 'Everyday')`;
+        const entry = (id: string, model: string, position: number) => sql`INSERT INTO model_group_entries (id, group_id, position, provider_id, model_id)
+          VALUES (${id}, ${`${prefix}-group`}, ${position}, ${`${prefix}-endpoint`}, ${model})`;
+        await entry(`${prefix}-chat`, "qwen3", 0);
+        await entry(`${prefix}-vectors`, "nomic-embed-text", 1);
+
+        for (const amendment of await pendingSchemaAmendments(sql)) await amendment.apply(sql);
+        expect(await pendingSchemaAmendments(sql)).toEqual([]);
+        const rows = await sql<{ id: string; kinds: unknown; voice: unknown }[]>`SELECT id, kinds, voice FROM model_group_entries
+          WHERE group_id = ${`${prefix}-group`} ORDER BY position`;
+        expect(rows.map((row) => ({ ...row }))).toEqual([
+          { id: `${prefix}-chat`, kinds: null, voice: null }, { id: `${prefix}-vectors`, kinds: null, voice: null },
+        ]);
+        // The older release, which names only its own columns, still writes rows.
+        await entry(`${prefix}-later`, "llama-4", 2);
+        throw rolledBack;
+      }).catch((error) => { if (error !== rolledBack) throw error; });
+      expect(await pendingSchemaAmendments(client)).toEqual([]);
+    } finally {
+      await client.end();
+    }
+  });
+
+  test("a schema 1 database from an older release gets the table of video jobs, which goes with its app", async () => {
+    assertCatalogPostgresTestDatabase();
+    const client = createPostgresClient(process.env.DATABASE_URL!, 1);
+    try {
+      await client.begin(async (sql) => {
+        await sql.unsafe("DROP TABLE video_jobs");
+        expect((await pendingSchemaAmendments(sql)).map((amendment) => amendment.name)).toEqual(["video_jobs"]);
+        for (const amendment of await pendingSchemaAmendments(sql)) await amendment.apply(sql);
+        expect(await pendingSchemaAmendments(sql)).toEqual([]);
+        await sql`INSERT INTO users (id, email, name, password_hash, role) VALUES (${`${prefix}-user`}, ${`${prefix}@example.test`}, 'Amendment', 'not-used', 'user')`;
+        await sql`INSERT INTO instances (id, user_id, name) VALUES (${`${prefix}-instance`}, ${`${prefix}-user`}, 'Notes')`;
+        await sql`INSERT INTO video_jobs (id, user_id, instance_id, connection, model, style, state)
+          VALUES (${`${prefix}-job`}, ${`${prefix}-user`}, ${`${prefix}-instance`}, 'studio', 'film', 'openai', 'waiting')`;
+        await sql.savepoint((inner) => inner`UPDATE video_jobs SET state = 'lost'`)
+          .then(() => { throw new Error("stored"); }, (error: { code?: string }) => expect(error.code).toBe("23514"));
+        await sql`DELETE FROM instances WHERE id = ${`${prefix}-instance`}`;
+        expect(await sql`SELECT 1 FROM video_jobs WHERE id = ${`${prefix}-job`}`).toHaveLength(0);
+        throw rolledBack;
+      }).catch((error) => { if (error !== rolledBack) throw error; });
+      expect(await pendingSchemaAmendments(client)).toEqual([]);
+    } finally {
+      await client.end();
+    }
+  });
+
+  test("a schema 1 database from an older release takes the type and amount of a request, and still its rows", async () => {
+    assertCatalogPostgresTestDatabase();
+    const client = createPostgresClient(process.env.DATABASE_URL!, 1);
+    try {
+      await client.begin(async (sql) => {
+        await sql.unsafe("ALTER TABLE usage_logs DROP COLUMN kind, DROP COLUMN unit, DROP COLUMN quantity");
+        await sql`INSERT INTO users (id, email, name, password_hash, role) VALUES (${`${prefix}-user`}, ${`${prefix}@example.test`}, 'Amendment', 'not-used', 'user')`;
+        const older = (id: string) => sql`INSERT INTO usage_logs (id, user_id, model_id, provider_id, input_tokens) VALUES (${id}, ${`${prefix}-user`}, 'qwen3', 'studio', 5)`;
+        await older(`${prefix}-before`);
+        // Half of it, as a start that was cut off could leave it.
+        await sql.unsafe("ALTER TABLE usage_logs ADD COLUMN kind text");
+        expect((await pendingSchemaAmendments(sql)).map((amendment) => amendment.name)).toEqual(["usage_logs_kind"]);
+        for (const amendment of await pendingSchemaAmendments(sql)) await amendment.apply(sql);
+        expect(await pendingSchemaAmendments(sql)).toEqual([]);
+        await older(`${prefix}-after`);
+        const rows = await sql`SELECT kind, unit, quantity, input_tokens FROM usage_logs WHERE user_id = ${`${prefix}-user`}`;
+        expect(rows.map((row) => ({ ...row }))).toEqual(Array(2).fill({ kind: null, unit: null, quantity: null, input_tokens: 5 }));
         throw rolledBack;
       }).catch((error) => { if (error !== rolledBack) throw error; });
       expect(await pendingSchemaAmendments(client)).toEqual([]);

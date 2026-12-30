@@ -7,6 +7,8 @@ export interface GroupSummary {
   position: number;
   entryCount: number;
   enabledEntryCount: number;
+  /** How many models that are on each job has. */
+  kindCounts?: Partial<Record<ModelKind, number>>;
   previewEntries: GroupEntry[];
   createdAt: string;
 }
@@ -19,8 +21,17 @@ export interface GroupEntry {
   modelId: string;
   modelName: string;
   displayName?: string;
-  /** What the model makes; absent from an older server, which means chat. */
+  /** The model's main job; absent from an older server, which means chat. */
   kind?: ModelKind;
+  /** The lists of the group the entry is in. */
+  kinds?: ModelKind[];
+  /** Everything its model does. */
+  modelKinds?: ModelKind[];
+  /** Text to speech: the voice for requests that name none the model has, and the voices the provider lists. */
+  voice?: string | null;
+  voices?: string[];
+  /** Embeddings: the apps that built a search on this model. */
+  searchApps?: { instanceId: string; name: string; lastUsedAt: string }[];
   modelSlug: string | null;
   modelIconKey: string | null;
   creator: string | null;
@@ -42,6 +53,8 @@ export interface GroupEntry {
   maxOutput: number | null;
 }
 
-export interface GroupDetail extends Omit<GroupSummary, "entryCount" | "enabledEntryCount" | "previewEntries"> {
+export interface GroupDetail extends Omit<GroupSummary, "entryCount" | "enabledEntryCount" | "kindCounts" | "previewEntries"> {
   entries: GroupEntry[];
+  /** The apps and tools that ask this group. */
+  usedBy?: { instanceId: string; name: string }[];
 }

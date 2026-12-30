@@ -17,7 +17,8 @@ import {
 import type { GroupDetail, GroupSummary } from "@/lib/groups";
 import { syncConnectedCatalog } from "@/lib/catalog-sync";
 import { useModelKindLabel } from "@/components/ModelKindBadge";
-import { MODEL_KINDS } from "@/lib/model-kind";
+import { chatMeasures, JOB_ORDER, kindOf, readsTokens, type ModelKind } from "@/lib/model-kind";
+import { useProviderLabel } from "@/lib/provider-names";
 import { EmptyState, Icon, PageHeader, StateWord, Switch } from "@/components/ui";
 import { CapabilityTags } from "@/components/ModelBits";
 
@@ -35,8 +36,9 @@ export default function ModelsPage() {
   const deferredSearch = useDeferredValue(search);
   const [availability, setAvailability] = useState("available");
   const [capability, setCapability] = useState("");
-  const [kind, setKind] = useState("");
+  const [kind, setKind] = useState<ModelKind | "">("");
   const kindLabel = useModelKindLabel();
+  const providerLabel = useProviderLabel();
   const [creator, setCreator] = useState("");
   const [provider, setProvider] = useState("");
   const [sort, setSort] = useState("recommended");
@@ -138,9 +140,16 @@ export default function ModelsPage() {
   const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
   const sourceProblems = data?.sources.filter((source) => source.stale || source.status === "error") ?? [];
   const benchmarkDescriptors = data?.benchmarkDescriptors ?? [];
-  const selectedDescriptors = benchmarks
+  // The benchmarks, tools and vision are about chat; another type shows what fits it.
+  const measured = chatMeasures(kind);
+  const selectedDescriptors = !measured ? [] : benchmarks
     .map((id) => benchmarkDescriptors.find((descriptor) => descriptor.id === id))
     .filter((descriptor): descriptor is BenchmarkDescriptor => Boolean(descriptor));
+  function chooseKind(next: ModelKind | "") {
+    setKind(next);
+    if (!chatMeasures(next)) setCapability("");
+    if ((!chatMeasures(next) && sort.startsWith("benchmark:")) || (!readsTokens(next) && sort === "context")) { setSort("recommended"); setOrder("asc"); }
+  }
   const sortChoice = <select id="sort-models" value={sort} onChange={(event) => {
             const nextSort = event.target.value;
             setSort(nextSort);
@@ -151,9 +160,9 @@ export default function ModelsPage() {
             <option value="newest">{translateInterface("Newest release")}</option>
             <option value="name">{translateInterface("Name")}</option>
             <option value="price">{translateInterface("Input price")}</option>
-            <option value="context">{translateInterface("Context")}</option>
+            {readsTokens(kind) && <option value="context">{translateInterface("Context")}</option>}
             <option value="providers">{translateInterface("Provider count")}</option>
-            {benchmarkDescriptors.map((benchmark) => <option key={benchmark.id} value={`benchmark:${benchmark.id}`}>{benchmark.label}</option>)}
+            {measured && benchmarkDescriptors.map((benchmark) => <option key={benchmark.id} value={`benchmark:${benchmark.id}`}>{benchmark.label}</option>)}
           </select>;
   const filtered = Boolean(search.trim() || capability || kind || creator || provider);
   return (
@@ -180,19 +189,19 @@ export default function ModelsPage() {
         <div className="toolbar">
           <div className="search-input grow"><Icon name="search" /><label className="sr-only" htmlFor="model-search">{translateInterface("Find a model")}</label>
             <input id="model-search" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={translateInterface("Find a model")} /></div>
-          <label className="filter"><span>{translateInterface("Creator")}</span><select id="creator-filter" value={creator} onChange={(event) => setCreator(event.target.value)}><option value="">{translateInterface("Any creator")}</option>{data?.facets.creators.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-          <label className="filter"><span>{translateInterface("Provider")}</span><select id="provider-filter" value={provider} onChange={(event) => setProvider(event.target.value)}><option value="">{translateInterface("Any provider")}</option>{data?.facets.providers.filter((value) => availability === "all" || value.available).map((value) => <option key={value.id} value={value.id}>{value.name}</option>)}</select></label>
-          <label className="filter"><span>{translateInterface("Makes")}</span><select id="kind-filter" value={kind} onChange={(event) => setKind(event.target.value)}>
-            <option value="">{translateInterface("Any kind")}</option>
-            {MODEL_KINDS.map((value) => <option key={value} value={value}>{kindLabel(value)}</option>)}
+          <label className="filter"><span>{translateInterface("Type")}</span><select id="kind-filter" value={kind} onChange={(event) => chooseKind(event.target.value as ModelKind | "")}>
+            <option value="">{translateInterface("Any type")}</option>
+            {JOB_ORDER.map((value) => <option key={value} value={value}>{kindLabel(value)}</option>)}
           </select></label>
-          <label className="filter"><span>{translateInterface("Capability")}</span><select id="capability-filter" value={capability} onChange={(event) => setCapability(event.target.value)}>
+          <label className="filter"><span>{translateInterface("Creator")}</span><select id="creator-filter" value={creator} onChange={(event) => setCreator(event.target.value)}><option value="">{translateInterface("Any creator")}</option>{data?.facets.creators.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+          <label className="filter"><span>{translateInterface("Provider")}</span><select id="provider-filter" value={provider} onChange={(event) => setProvider(event.target.value)}><option value="">{translateInterface("Any provider")}</option>{data?.facets.providers.filter((value) => availability === "all" || value.available).map((value) => <option key={value.id} value={value.id}>{providerLabel(value.name)}</option>)}</select></label>
+          {measured && <label className="filter"><span>{translateInterface("Capability")}</span><select id="capability-filter" value={capability} onChange={(event) => setCapability(event.target.value)}>
             <option value="">{translateInterface("Any capability")}</option>
             <option value="tools">{translateInterface("Tools")}</option>
             <option value="vision">{translateInterface("Vision")}</option>
             <option value="reasoning">{translateInterface("Reasoning")}</option>
             <option value="streaming">{translateInterface("Streaming")}</option>
-          </select></label>
+          </select></label>}
         </div>
         <div className="toolbar models-subbar">
           <Switch checked={availability === "all"} onChange={checked => setAvailability(checked ? "all" : "available")} label={translateInterface("Show all models")} />
@@ -202,7 +211,7 @@ export default function ModelsPage() {
           <span className="grow" />
           <div className="filter"><label htmlFor="sort-models"><span>{translateInterface("Sort")}</span></label>{sortChoice}
             <button type="button" className="icon-button" disabled={sort === "recommended"} onClick={() => setOrder(order === "asc" ? "desc" : "asc")} aria-label={translateInterface("Sort {value0}", { value0: order === "asc" ? translateInterface("descending") : translateInterface("ascending") })} title={order === "asc" ? translateInterface("Ascending") : translateInterface("Descending")}><Icon name={order === "asc" ? "up" : "down"} size={16} /></button></div>
-          <details className="disclosure benchmark-picker">
+          {measured && <details className="disclosure benchmark-picker">
             <summary>{translateInterface("Benchmark columns")}<Icon name="chevron" size={16} /></summary>
             <fieldset className="disclosure-body benchmark-choices">
               <legend className="sr-only">{translateInterface("Benchmark columns")}</legend>
@@ -214,21 +223,21 @@ export default function ModelsPage() {
               ))}
               <button type="button" className="btn-quiet btn-sm" disabled={refreshing} onClick={() => void refreshEvidence()}><Icon name="refresh" size={16} />{refreshing ? translateInterface("Refreshing evidence…") : translateInterface("Refresh benchmarks and metadata")}</button>
             </fieldset>
-          </details>
+          </details>}
         </div>
         {refreshNotice && <div className="notice" role="status"><Icon name="info" /><div>{refreshNotice}</div></div>}
       </section>
 
-      {loading && !data ? <ModelSkeleton view={view} benchmarks={selectedDescriptors} /> : data?.items.length === 0 ? (
+      {loading && !data ? <ModelSkeleton view={view} kind={kind} benchmarks={selectedDescriptors} /> : data?.items.length === 0 ? (
         <EmptyState icon="box" title={translateInterface("No matching models")} actions={<>{filtered && <button type="button" onClick={() => { setSearch(""); setCapability(""); setKind(""); setCreator(""); setProvider(""); }}>{translateInterface("Clear filters")}</button>}{availability === "available" && <button type="button" onClick={() => setAvailability("all")}>{translateInterface("Show all models")}</button>}<Link className="btn btn-primary" href="/providers">{translateInterface("Manage providers")}</Link></>}>
           <p>{translateInterface("Change the filters, or connect a provider to make its models available.")}</p></EmptyState>
       ) : view === "grid" ? (
-        <div className={`model-grid ${loading ? "is-refreshing" : ""}`}>{data?.items.map((model) => <ModelCard key={model.id} model={model} benchmarks={selectedDescriptors} groups={groups} defaultGroup={defaultGroup} onChanged={loadGroups} />)}</div>
+        <div className={`model-grid ${loading ? "is-refreshing" : ""}`}>{data?.items.map((model) => <ModelCard key={model.id} model={model} kind={kind} benchmarks={selectedDescriptors} groups={groups} defaultGroup={defaultGroup} onChanged={loadGroups} />)}</div>
       ) : (
         <div className={`table-wrap ${loading ? "is-refreshing" : ""}`}>
           <table className="data stack model-table">
-            <thead><tr><th>{translateInterface("Model")}</th><th>{translateInterface("Capabilities")}</th><th className="r">{translateInterface("Context")}</th><th className="r">{translateInterface("Input / output")}</th><th className="r">{translateInterface("Providers")}</th>{selectedDescriptors.map((benchmark) => <th className="r" key={benchmark.id}>{benchmark.label}</th>)}</tr></thead>
-            <tbody>{data?.items.map((model) => <ModelRow key={model.id} model={model} benchmarks={selectedDescriptors} groups={groups} defaultGroup={defaultGroup} onChanged={loadGroups} />)}</tbody>
+            <thead><tr><th>{translateInterface("Model")}</th>{columns(kind).map((column) => <th key={column} className={column === "Type" || column === "Capabilities" ? undefined : "r"}>{translateInterface(column)}</th>)}{selectedDescriptors.map((benchmark) => <th className="r" key={benchmark.id}>{benchmark.label}</th>)}</tr></thead>
+            <tbody>{data?.items.map((model) => <ModelRow key={model.id} model={model} kind={kind} benchmarks={selectedDescriptors} groups={groups} defaultGroup={defaultGroup} onChanged={loadGroups} />)}</tbody>
           </table>
         </div>
       )}
@@ -242,35 +251,48 @@ export default function ModelsPage() {
   );
 }
 
+/** The table's columns for the chosen type, by their English headings. */
+const columns = (kind: ModelKind | "") => [...(kind === "" ? ["Type"] : chatMeasures(kind) ? ["Capabilities"] : []),
+  ...(readsTokens(kind) ? ["Context", "Input / output"] : []), "Providers"];
+
 function ModelIdentity({ model, groups, defaultGroup, onChanged }: { model: CatalogModel; groups: GroupSummary[]; defaultGroup: GroupDetail | null; onChanged: () => Promise<void> }) {
   const translateInterface = usePointerTranslations();
   return <div className="model-identity"><ModelGroupStar model={model} groups={groups} defaultGroup={defaultGroup} onChanged={onChanged} /><IconAvatar iconKey={model.modelIconKey ?? model.creatorIconKey} name={model.name} size={24} />
     <span className="cell-main"><Link href={`/models/${encodeURIComponent(model.slug)}`}><strong>{model.name}</strong></Link><small>{model.creator && model.releasedAt ? translateInterface("{creator}, released {date}", {creator: model.creator, date: new Date(model.releasedAt).toLocaleDateString(translateInterface.locale)}) : model.releasedAt ? translateInterface("Released {date}", {date: new Date(model.releasedAt).toLocaleDateString(translateInterface.locale)}) : model.creator}</small></span></div>;
 }
 
-function ModelRow({ model, benchmarks, groups, defaultGroup, onChanged }: { model: CatalogModel; benchmarks: BenchmarkDescriptor[]; groups: GroupSummary[]; defaultGroup: GroupDetail | null; onChanged: () => Promise<void> }) {
+function ModelRow({ model, kind, benchmarks, groups, defaultGroup, onChanged }: { model: CatalogModel; kind: ModelKind | ""; benchmarks: BenchmarkDescriptor[]; groups: GroupSummary[]; defaultGroup: GroupDetail | null; onChanged: () => Promise<void> }) {
   const translateInterface = usePointerTranslations();
   const format = usePointerFormats();
-
+  const kindLabel = useModelKindLabel();
+  const own = kindOf(model), reads = readsTokens(own), chats = chatMeasures(own);
+  // A type's cell stays empty where the measure says nothing about it.
+  const priced = model.referencePricing.input != null || model.referencePricing.output != null;
+  const cells: Record<string, React.ReactNode> = {
+    Type: <span className="cell-main"><span>{kindLabel(own)}</span>{chats && <small><CapabilityTags capabilities={model.capabilities} /></small>}</span>,
+    Capabilities: <CapabilityTags capabilities={model.capabilities} />,
+    Context: reads && (chats || model.contextWindow != null) ? format.tokens(model.contextWindow) : null,
+    "Input / output": priced ? <span>{format.price(model.referencePricing.input)}{chats && <span className="muted"> / {format.price(model.referencePricing.output)}</span>}</span> : reads ? <span className="muted">{translateInterface("Not listed")}</span> : null,
+    Providers: model.available ? <StateWord tone="success">{translateInterface("{available} of {total}", {available: format.number(model.availableProviderCount), total: format.number(model.providerCount)})}</StateWord> : <span className="muted">{translateInterface("{available} of {total}", {available: format.number(model.availableProviderCount), total: format.number(model.providerCount)})}</span>,
+  };
   return <tr className={model.available ? "" : "off"}><td className="lead"><ModelIdentity model={model} groups={groups} defaultGroup={defaultGroup} onChanged={onChanged} /></td>
-    <td data-label={translateInterface("Capabilities")}><CapabilityTags capabilities={model.capabilities} kind={model.kind} /></td>
-    <td className="r" data-label={translateInterface("Context")}>{format.tokens(model.contextWindow)}</td>
-    <td className="r nowrap" data-label={translateInterface("Input / output")}>{model.referencePricing.input == null && model.referencePricing.output == null ? <span className="muted">{translateInterface("Not listed")}</span> : <span>{format.price(model.referencePricing.input)}<span className="muted"> / {format.price(model.referencePricing.output)}</span></span>}</td>
-    <td className="r" data-label={translateInterface("Providers")}>{model.available ? <StateWord tone="success">{translateInterface("{available} of {total}", {available: format.number(model.availableProviderCount), total: format.number(model.providerCount)})}</StateWord> : <span className="muted">{translateInterface("{available} of {total}", {available: format.number(model.availableProviderCount), total: format.number(model.providerCount)})}</span>}</td>
-    {benchmarks.map((benchmark) => <td className="r" data-label={benchmark.label} key={benchmark.id}>{benchmarkScore(model.benchmarks.find((item) => item.benchmarkId === benchmark.id))}</td>)}</tr>;
+    {columns(kind).map((column) => <td key={column} className={column === "Type" || column === "Capabilities" ? undefined : column === "Input / output" ? "r nowrap" : "r"} data-label={translateInterface(column)}>{cells[column]}</td>)}
+    {benchmarks.map((benchmark) => <td className="r" data-label={benchmark.label} key={benchmark.id}>{chats && benchmarkScore(model.benchmarks.find((item) => item.benchmarkId === benchmark.id))}</td>)}</tr>;
 }
 
-function ModelCard({ model, benchmarks, groups, defaultGroup, onChanged }: { model: CatalogModel; benchmarks: BenchmarkDescriptor[]; groups: GroupSummary[]; defaultGroup: GroupDetail | null; onChanged: () => Promise<void> }) {
+function ModelCard({ model, kind, benchmarks, groups, defaultGroup, onChanged }: { model: CatalogModel; kind: ModelKind | ""; benchmarks: BenchmarkDescriptor[]; groups: GroupSummary[]; defaultGroup: GroupDetail | null; onChanged: () => Promise<void> }) {
   const translateInterface = usePointerTranslations();
   const format = usePointerFormats();
 
-  return <article className="panel model-card"><ModelIdentity model={model} groups={groups} defaultGroup={defaultGroup} onChanged={onChanged} /><p className="model-description">{model.description || translateInterface("Provider-discovered model with no reference description.")}</p><CapabilityTags capabilities={model.capabilities} kind={model.kind} />
-    <dl className="facts"><div><dt>{translateInterface("Context")}</dt><dd>{format.tokens(model.contextWindow)}</dd></div><div><dt>{translateInterface("Providers")}</dt><dd>{translateInterface("{available} available / {total}", {available: format.number(model.availableProviderCount), total: format.number(model.providerCount)})}</dd></div><div><dt>{translateInterface("Input price")}</dt><dd>{format.price(model.referencePricing.input)}</dd></div>
-    {benchmarks.map((benchmark) => <div key={benchmark.id}><dt>{benchmark.label}</dt><dd>{benchmarkScore(model.benchmarks.find((item) => item.benchmarkId === benchmark.id))}</dd></div>)}</dl></article>;
+  const kindLabel = useModelKindLabel();
+  const own = kindOf(model), reads = readsTokens(own), chats = chatMeasures(own);
+  return <article className="panel model-card"><ModelIdentity model={model} groups={groups} defaultGroup={defaultGroup} onChanged={onChanged} /><p className="model-description">{model.description || translateInterface("Provider-discovered model with no reference description.")}</p>{chats && <CapabilityTags capabilities={model.capabilities} />}
+    <dl className="facts">{!kind && <div><dt>{translateInterface("Type")}</dt><dd>{kindLabel(own)}</dd></div>}{reads && (chats || model.contextWindow != null) && <div><dt>{translateInterface("Context")}</dt><dd>{format.tokens(model.contextWindow)}</dd></div>}<div><dt>{translateInterface("Providers")}</dt><dd>{translateInterface("{available} available / {total}", {available: format.number(model.availableProviderCount), total: format.number(model.providerCount)})}</dd></div>{(chats || model.referencePricing.input != null) && <div><dt>{translateInterface("Input price")}</dt><dd>{format.price(model.referencePricing.input)}</dd></div>}
+    {chats && benchmarks.map((benchmark) => <div key={benchmark.id}><dt>{benchmark.label}</dt><dd>{benchmarkScore(model.benchmarks.find((item) => item.benchmarkId === benchmark.id))}</dd></div>)}</dl></article>;
 }
 
-function ModelSkeleton({ view, benchmarks }: { view: "table" | "grid"; benchmarks: BenchmarkDescriptor[] }) {
+function ModelSkeleton({ view, kind, benchmarks }: { view: "table" | "grid"; kind: ModelKind | ""; benchmarks: BenchmarkDescriptor[] }) {
   const translateInterface = usePointerTranslations();
-  if (view === "table") return <TableSkeleton label={translateInterface("Loading models")} columns={[translateInterface("Model"), translateInterface("Capabilities"), translateInterface("Context"), translateInterface("Input / output"), translateInterface("Providers"), ...benchmarks.map(item => item.label)]} rows={8} />;
+  if (view === "table") return <TableSkeleton label={translateInterface("Loading models")} columns={[translateInterface("Model"), ...columns(kind).map((column) => translateInterface(column)), ...benchmarks.map(item => item.label)]} rows={8} />;
   return <LoadingSkeleton label={translateInterface("Loading models")}><div className="model-grid">{Array.from({ length: 8 }, (_, index) => <div className="skeleton-card" key={index}><span className="skeleton line wide" /><span className="skeleton line" /><span className="skeleton block" /></div>)}</div></LoadingSkeleton>;
 }

@@ -5,7 +5,8 @@ import { wireCapabilityOverridesSchema, type WireCapabilityOverrides } from "../
 import { db, schema } from "../db";
 import { eq, and, asc, inArray, isNotNull } from "drizzle-orm";
 import { isModelAllowed, type ApiKeyContext } from "../middleware/api-key";
-import { storedModelKind, type ModelKind } from "./model-kind";
+import { servedJobs } from "./group-jobs";
+import { storedModelKinds, storedVoices, type ModelKind } from "./model-kind";
 import {
   isReservedModelAlias,
   POSITIONAL_MODEL_ALIASES,
@@ -21,8 +22,18 @@ export type ModelEntry = {
   providerAccountId: string | null;
   providerModelId: string;
   engineSelector?: string | null;
-  /** What the model makes; only chat models serve the chat protocols and the group aliases. */
+  /** The first of `kinds`; only chat models serve the chat protocols and the group aliases. */
   kind: ModelKind;
+  /** What the instance may use the model for: the lists of the group it is in, else everything it does. */
+  kinds: ModelKind[];
+  /** Everything the model does, its main kind first; more than `kinds` when the group uses it for less. */
+  modelKinds: ModelKind[];
+  /** The name a request sends. An embedding model goes by the provider's own id of it, which neither a refreshed
+   *  catalogue nor an alias changes: vectors stored under one model cannot be read by another. */
+  requestName: string;
+  /** A text-to-speech model's voice in this group, and the voices its provider lists for it. */
+  voice: string | null;
+  voices: string[] | null;
   combo?: { id: string; strategy: "failover" | "round-robin"; targets: Array<{ route: ModelEntry; weight: number }> };
   /** False when no connection serves the route now (its connection was removed, turned off or no longer offers
    *  the model): it is not listed to apps, and a request names its connection as unavailable. */
@@ -242,6 +253,12 @@ function instancePublicRoutes<G extends NamedRoute, M extends NamedRoute & { sou
   return routes;
 }
 
+/** The name a group's entry is offered under, as `buildModelIndex` gives it. */
+export async function publicModelNames(): Promise<(alias: string | null, modelId: string) => string> {
+  const catalog = await getCatalogCache();
+  return (alias, modelId) => normalizeManualModelAlias(alias || resolveDisplayName(modelId, catalog)) || modelId;
+}
+
 function publicNameKey(displayName: string, modelId: string) {
   return normalizeModelLookupKey(normalizeManualModelAlias(displayName) || modelId);
 }
@@ -290,7 +307,7 @@ export function buildModelIndex(
     const displayName = uniqueAdvertisedName(input, usedNames);
     if (displayName === null) continue;
     const key = normalizeModelLookupKey(displayName);
-    const entry = { ...input.entry, displayName };
+    const entry = { ...input.entry, displayName, requestName: input.entry.kind === "embedding" ? input.entry.providerModelId : displayName };
     usedNames.add(key);
     routesByName.set(key, entry);
     advertisedModels.push(entry);
@@ -302,7 +319,7 @@ export function buildModelIndex(
   const roleEntries = roleCandidates.map(candidate =>
     advertisedByIdentity.get(modelRouteIdentity(candidate.modelId, candidate.providerId, candidate.providerAccountId)))
     // An unadvertised slot stays empty as before; only media entries give up their slot.
-    .filter(entry => entry === undefined || entry.kind === "chat");
+    .filter(entry => entry === undefined || entry.kinds.includes("chat"));
   for (const [slot, aliases] of POSITIONAL_MODEL_ALIASES.entries()) {
     // A group with fewer chat models than slots: an empty slot (secondary, utility) answers with the default model, so
     // an app asking for `utility` in a one-model group is served instead of refused.
@@ -393,7 +410,7 @@ export async function buildInstanceModelIndex(instanceId: string): Promise<Insta
     .limit(1);
 
   // 2. Load group entries (ordered by position)
-  let groupEntries: { id: string; modelId: string; providerId: string; providerAccountId: string | null; providerModelKey: string | null; alias: string | null; position: number | null }[] = [];
+  let groupEntries: { id: string; modelId: string; providerId: string; providerAccountId: string | null; providerModelKey: string | null; alias: string | null; position: number | null; kinds: unknown; voice: string | null }[] = [];
   if (inst?.modelGroupId) {
     groupEntries = await db
       .select({
@@ -404,6 +421,8 @@ export async function buildInstanceModelIndex(instanceId: string): Promise<Insta
         providerModelKey: schema.modelGroupEntries.providerModelKey,
         alias: schema.modelGroupEntries.alias,
         position: schema.modelGroupEntries.position,
+        kinds: schema.modelGroupEntries.kinds,
+        voice: schema.modelGroupEntries.voice,
       })
       .from(schema.modelGroupEntries)
       .where(and(eq(schema.modelGroupEntries.groupId, inst.modelGroupId), eq(schema.modelGroupEntries.enabled, true)))
@@ -497,7 +516,8 @@ export async function buildInstanceModelIndex(instanceId: string): Promise<Insta
 
   const lookupPM = buildProviderModelLookup(allPMs);
 
-  function buildEntry(displayName: string, modelId: string, providerId: string, providerModelKey?: string | null, providerAccountId?: string | null): ModelEntry {
+  function buildEntry(displayName: string, modelId: string, providerId: string, providerModelKey?: string | null, providerAccountId?: string | null,
+    inGroup?: { kinds: unknown; voice: string | null }): ModelEntry {
     const pm = lookupPM(providerId, providerModelKey ?? modelId) ?? lookupPM(providerId, modelId);
     let cat = catalog.get(modelId) || null;
     if (!cat) {
@@ -516,8 +536,11 @@ export async function buildInstanceModelIndex(instanceId: string): Promise<Insta
     const override = providerAccountId ? accountOverrides.get(providerAccountId)?.tools : undefined;
     const tools = typeof override === "boolean" ? toolCapability(override, "endpoint.override", accountOverrides.get(providerAccountId!)?.observedAt ?? null)
       : persistedToolCapability(raw, accountModel?.rawMetadata != null ? null : pm?.supportsTools ?? cat?.supportsTools, fallback, observedAt);
+    const modelKinds = storedModelKinds(raw);
+    const kinds = inGroup ? servedJobs(inGroup, raw) : modelKinds;
     return {
       displayName,
+      requestName: displayName,
       modelId,
       providerId,
       providerAccountId: providerAccountId ?? null,
@@ -525,7 +548,11 @@ export async function buildInstanceModelIndex(instanceId: string): Promise<Insta
       live: Boolean(providerAccountId && liveRoutes.has(modelRouteIdentity(pm?.providerModelId || modelId, providerId, providerAccountId))),
       engineSelector: typeof (raw as { engineSelector?: unknown } | null)?.engineSelector === "string"
         ? (raw as { engineSelector: string }).engineSelector : null,
-      kind: storedModelKind(raw),
+      kind: kinds[0] ?? modelKinds[0]!,
+      kinds,
+      modelKinds,
+      voice: inGroup?.voice ?? null,
+      voices: storedVoices(raw) ?? null,
       catalogEntityId: pm?.catalogEntityId ?? null,
       nativeFormat: normalizeNativeFormat(pm?.nativeFormat),
       nativeEndpoint: pm?.nativeEndpoint ?? null,
@@ -557,7 +584,8 @@ export async function buildInstanceModelIndex(instanceId: string): Promise<Insta
       modelId: e.modelId,
       providerId: e.providerId,
       providerAccountId: e.providerAccountId,
-      entry: buildEntry(route.displayName, e.modelId, e.providerId, route.kind === "group" ? route.row.providerModelKey : null, e.providerAccountId),
+      entry: buildEntry(route.displayName, e.modelId, e.providerId, route.kind === "group" ? route.row.providerModelKey : null, e.providerAccountId,
+        route.kind === "group" ? route.row : undefined),
       ...(route.kind === "direct" ? { clashLabel: labelOf(e.providerId, e.providerAccountId) } : {}),
     });
   }
@@ -572,14 +600,14 @@ export async function buildInstanceModelIndex(instanceId: string): Promise<Insta
         const route = entry && pending.find(item => item.modelId === entry.modelId && item.providerId === entry.providerId && item.providerAccountId === entry.providerAccountId)?.entry;
         return route?.engineSelector ? { route, weight: target.weight } : null;
       }).filter((target): target is { route: ModelEntry; weight: number } => target !== null);
-      if (!targets.length) continue;
-      // One routing rule serves one kind of model: the first target's.
-      const valid = targets.filter(target => target.route.kind === targets[0]!.route.kind);
+      // Routing rules serve chat; a model that also does something else takes part with its chat.
+      const valid = targets.filter(target => target.route.kinds.includes("chat"));
+      if (!valid.length) continue;
       const name = normalizeModelLookupKey(combo.name);
       if (index.routesByName.has(name) || isReservedModelAlias(combo.name)) continue;
       const id = groupComboId(inst.userId, inst.modelGroupId, combo.name);
-      const entry: ModelEntry = { ...valid[0]!.route, displayName: combo.name, live: valid.some(target => target.route.live !== false),
-        modelId: `combo/${id}`, catalogEntityId: null, engineSelector: `combo/${id}`,
+      const entry: ModelEntry = { ...valid[0]!.route, displayName: combo.name, requestName: combo.name, live: valid.some(target => target.route.live !== false),
+        kind: "chat", kinds: ["chat"], modelKinds: ["chat"], modelId: `combo/${id}`, catalogEntityId: null, engineSelector: `combo/${id}`,
         combo: { id, strategy: combo.strategy, targets: valid },
         contextWindow: valid.every(target => target.route.contextWindow !== null) ? Math.min(...valid.map(target => target.route.contextWindow!)) : null,
         maxOutput: valid.every(target => target.route.maxOutput !== null) ? Math.min(...valid.map(target => target.route.maxOutput!)) : null,
@@ -687,57 +715,40 @@ export async function directModelAlias(
 
 // ── Model Resolution (Display Name Lookup) ────────────────────
 
-export async function resolveModel(
-  modelInput: string,
-  apiKey: ApiKeyContext["apiKey"]
-): Promise<Pick<
-  ModelEntry,
-  | "modelId"
-  | "providerId"
-  | "providerAccountId"
-  | "providerModelId"
-  | "engineSelector"
-  | "kind"
-  | "combo"
-  | "catalogEntityId"
-  | "nativeFormat"
-  | "nativeEndpoint"
-  | "providerMethods"
-  | "wireCapabilities"
-  | "contextWindow"
-  | "maxOutput"
-  | "capabilities"
-> | null> {
-  const index = await getInstanceModelIndex(apiKey.instanceId);
-  if (!index) return null;
+/** The name that means "the group's first model for the job of this route". */
+const DEFAULT_NAME = "default";
+export const isDefaultModel = (name: string | undefined) => !name?.trim() || normalizeModelLookupKey(name) === DEFAULT_NAME;
 
-  const entry = index.routesByName.get(normalizeModelLookupKey(modelInput));
-  if (entry && isModelAllowed(apiKey.allowedModels, entry.modelId)) {
-    return {
-      modelId: entry.modelId,
-      providerId: entry.providerId,
-      providerAccountId: entry.providerAccountId,
-      providerModelId: entry.providerModelId,
-      engineSelector: entry.engineSelector,
-      kind: entry.kind,
-      combo: entry.combo,
-      catalogEntityId: entry.catalogEntityId,
-      nativeFormat: entry.nativeFormat,
-      nativeEndpoint: entry.nativeEndpoint,
-      providerMethods: entry.providerMethods,
-      wireCapabilities: entry.wireCapabilities,
-      contextWindow: entry.contextWindow,
-      maxOutput: entry.maxOutput,
-      capabilities: entry.capabilities,
-    };
+/**
+ * The model a request names on a route that serves `kind`. On the chat routes that is a public name or a group role;
+ * on the others `default` (or no name) is the first model of the group's list for that job, except for embeddings,
+ * which have no default, and a model also answers to its provider's own id. A name that is only known for another job
+ * gives that model, for the caller to be told what it is for. One that can answer now goes before one whose connection
+ * is gone, which is given only when there is no other, for its error.
+ */
+export function findModel(index: InstanceModelIndex, modelInput: string | undefined, kind: ModelKind, allowed: (entry: ModelEntry) => boolean): ModelEntry | null {
+  const key = normalizeModelLookupKey(modelInput?.trim() || DEFAULT_NAME);
+  const named = index.routesByName.get(key);
+  if (kind !== "chat") {
+    const serving = index.advertisedModels.filter(entry => !entry.combo && entry.kinds.includes(kind) && allowed(entry));
+    const first = (entries: ModelEntry[]) => entries.find(entry => entry.live !== false) ?? entries[0];
+    if (key === DEFAULT_NAME) return kind === "embedding" ? null : first(serving) ?? null;
+    const byOwnId = first(serving.filter(entry => normalizeModelLookupKey(entry.providerModelId) === key));
+    const byName = named && serving.includes(named) ? named : undefined;
+    const found = kind === "embedding" ? byOwnId ?? byName : byName ?? byOwnId;
+    if (found) return found;
   }
+  return named && allowed(named) ? named : null;
+}
 
-  return null;
+export async function resolveModel(modelInput: string | undefined, apiKey: ApiKeyContext["apiKey"], kind: ModelKind = "chat"): Promise<ModelEntry | null> {
+  const index = await getInstanceModelIndex(apiKey.instanceId);
+  return index && findModel(index, modelInput, kind, entry => isModelAllowed(apiKey.allowedModels, entry.modelId));
 }
 
 /** The models an app key may use and that a connection serves now (a route whose connection is gone is not listed). */
 export async function listModelsForApiKey(apiKey: ApiKeyContext["apiKey"]): Promise<ModelEntry[]> {
   const index = await getInstanceModelIndex(apiKey.instanceId);
   if (!index) return [];
-  return index.advertisedModels.filter((entry) => entry.live !== false && isModelAllowed(apiKey.allowedModels, entry.modelId));
+  return index.advertisedModels.filter((entry) => entry.live !== false && entry.kinds.length > 0 && isModelAllowed(apiKey.allowedModels, entry.modelId));
 }

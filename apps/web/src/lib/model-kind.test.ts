@@ -1,15 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { kindOf, moveWithinSection, splitByKind } from "./model-kind";
-
-const entries = [
-  { id: "film", kind: "video" as const },
-  { id: "writer", kind: "chat" as const },
-  { id: "painter", kind: "image" as const },
-  { id: "older", kind: undefined },
-  { id: "ears", kind: "speech" as const },
-  { id: "voice", kind: "tts" as const },
-];
+import { chatMeasures, firstChoice, jobLists, kindOf, movedInList, readsTokens, typeCounts } from "./model-kind";
 
 test("a missing or unknown kind reads as chat", () => {
   assert.equal(kindOf({}), "chat");
@@ -18,19 +9,35 @@ test("a missing or unknown kind reads as chat", () => {
   assert.equal(kindOf({ kind: "video" }), "video");
 });
 
-test("the group editor shows chat models first and media models in their own section", () => {
-  const { chat, media } = splitByKind(entries);
-  assert.deepEqual(chat.map(entry => entry.id), ["writer", "older"]);
-  // Text to speech is never a chat model: it sits with the media models.
-  assert.deepEqual(media.map(entry => entry.id), ["film", "painter", "ears", "voice"]);
+const entry = (id: string, extra: object = {}) => ({ id, enabled: true, providerAvailable: true, ...extra });
+
+test("a group is one list per job, and a model can be in two", () => {
+  const lists = jobLists([entry("film", { kind: "video" }), entry("writer", { kind: "chat", kinds: ["chat", "decision"] }), entry("older"), entry("finder", { kinds: ["embedding"] })]);
+  assert.deepEqual(lists.map(list => [list.kind, list.entries.map(row => row.id)]),
+    [["chat", ["writer", "older"]], ["video", ["film"]], ["embedding", ["finder"]], ["decision", ["writer"]]]);
 });
 
-test("moving an entry swaps it with its neighbour in the same section only", () => {
-  assert.deepEqual(moveWithinSection(entries, "older", -1), ["film", "older", "painter", "writer", "ears", "voice"]);
-  assert.deepEqual(moveWithinSection(entries, "painter", 1), ["film", "writer", "ears", "older", "painter", "voice"]);
-  assert.deepEqual(moveWithinSection(entries, "film", 1), ["painter", "writer", "film", "older", "ears", "voice"]);
-  assert.equal(moveWithinSection(entries, "writer", -1), null);
-  assert.deepEqual(moveWithinSection(entries, "ears", 1), ["film", "writer", "painter", "older", "voice", "ears"]);
-  assert.equal(moveWithinSection(entries, "voice", 1), null);
-  assert.equal(moveWithinSection(entries, "missing", 1), null);
+test("moving a model changes its own list only", () => {
+  const list = [entry("a"), entry("b"), entry("c")];
+  assert.deepEqual(movedInList(list, "b", -1), ["b", "a", "c"]);
+  assert.deepEqual(movedInList(list, "b", 1), ["a", "c", "b"]);
+  assert.equal(movedInList(list, "a", -1), null);
+  assert.equal(movedInList(list, "c", 1), null);
+  assert.equal(movedInList(list, "missing", 1), null);
+});
+
+test("the first choice is on, connected and still does the job", () => {
+  const list = [entry("off", { enabled: false }), entry("away", { providerAvailable: false }), entry("changed", { modelKinds: ["embedding"] }), entry("good", { modelKinds: ["chat"] })];
+  assert.equal(firstChoice(list, "chat")?.id, "good");
+  assert.equal(firstChoice(list.slice(0, 2), "chat"), undefined);
+});
+
+test("a provider's models are counted once each, by their main type", () => {
+  assert.deepEqual(typeCounts([{ kinds: ["embedding"] }, { kinds: ["chat", "decision"] }, { kinds: [] }, { kinds: ["image"] }]),
+    [{ kind: "chat", count: 2 }, { kind: "image", count: 1 }, { kind: "embedding", count: 1 }]);
+});
+
+test("a type shows only the measures that say something about it", () => {
+  assert.deepEqual((["", "chat", "decision", "embedding", "rerank", "image", "video", "speech", "tts"] as const).filter(chatMeasures), ["", "chat", "decision"]);
+  assert.deepEqual((["", "chat", "decision", "embedding", "rerank", "image", "video", "speech", "tts"] as const).filter(readsTokens), ["", "chat", "decision", "embedding", "rerank"]);
 });

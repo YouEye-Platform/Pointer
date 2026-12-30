@@ -48,8 +48,10 @@ Pointer does not retry generations automatically.
 
 ## Local provider accounts
 
-`POINTER_ALLOW_LOCAL_ENDPOINTS=true` enables HTTP and private-network endpoints
-for existing provider-account users. Public HTTPS remains the default policy.
+A connection may use HTTP or an address on the private network when its owner
+allows that for this connection (`allowPrivateNetwork`); a Market app's always may.
+Public HTTPS remains the default policy. (`POINTER_ALLOW_LOCAL_ENDPOINTS=true` does the same for every
+address Pointer reads itself for a provider account without an engine connection.)
 No additional administrator role is required to save an owned account. URLs
 must omit embedded credentials, query strings and fragments. Metadata,
 link-local, unspecified, multicast and other special destinations remain blocked.

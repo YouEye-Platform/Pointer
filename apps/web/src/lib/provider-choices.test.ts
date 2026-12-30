@@ -3,6 +3,7 @@ import {readFileSync, readdirSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {test} from 'node:test';
 import {providerChoices, servedByLabel} from './provider-choices';
+import {providerLabelFrom} from './provider-inventory';
 
 const definitions = resolve(import.meta.dirname, '../../../server/providers.d');
 /** Pointer's own provider definitions, as an account added from each of them names its provider. */
@@ -13,6 +14,7 @@ const defined = readdirSync(definitions).filter(file => file.endsWith('.yaml')).
   return {id: `pa_${providerId}`, providerId, providerName: /^name:\s*(.+)$/m.exec(text)![1].trim(), isBuiltin: true, status: 'active',
     displayName: `My ${providerId}`, endpoint: {mode: required ? 'required' : 'fixed'}};
 });
+const label = (name: string) => providerLabelFrom(presets, name);
 const presets = [
   {id: 'openrouter', label: 'OpenRouter'},
   {id: 'anthropic-apikey', label: 'Anthropic (API key)'},
@@ -69,10 +71,16 @@ test('a saved model reads by its endpoint\'s name, or by its provider\'s name wi
     {id: 'pa_work', providerId: 'ep_a', providerName: 'openrouter', status: 'active', displayName: 'Work', endpoint: {mode: 'fixed'}},
   ];
   const custom = {providerId: 'custom-openai-compatible', providerName: 'Custom OpenAI-compatible Endpoint'};
-  assert.equal(servedByLabel({...custom, providerAccountId: 'pa_home', providerAccountName: 'Home GPU'}, accounts, presets), 'Home GPU');
+  assert.equal(servedByLabel({...custom, providerAccountId: 'pa_home', providerAccountName: 'Home GPU'}, accounts, label), 'Home GPU');
   // An account the list no longer holds still reads by its saved name when it is a custom endpoint.
-  assert.equal(servedByLabel({...custom, providerAccountId: 'pa_gone', providerAccountName: 'Old box'}, [], presets), 'Old box');
-  assert.equal(servedByLabel({providerId: 'ep_a', providerName: 'openrouter', providerAccountId: 'pa_work', providerAccountName: 'Work'}, accounts, presets), 'OpenRouter, Work');
-  assert.equal(servedByLabel({providerId: 'ep_a', providerName: 'openrouter', providerAccountId: null, providerAccountName: null}, accounts, presets), 'OpenRouter');
-  assert.equal(servedByLabel({providerId: 'ep_gone', providerName: null}, accounts, presets), 'ep_gone');
+  assert.equal(servedByLabel({...custom, providerAccountId: 'pa_gone', providerAccountName: 'Old box'}, [], label), 'Old box');
+  assert.equal(servedByLabel({providerId: 'ep_a', providerName: 'openrouter', providerAccountId: 'pa_work', providerAccountName: 'Work'}, accounts, label), 'OpenRouter, Work');
+  assert.equal(servedByLabel({providerId: 'ep_a', providerName: 'openrouter', providerAccountId: null, providerAccountName: null}, accounts, label), 'OpenRouter');
+  assert.equal(servedByLabel({providerId: 'ep_gone', providerName: null}, accounts, label), 'ep_gone');
+});
+
+test("an app's provider goes by the app's name, among the providers", () => {
+  const accounts = [{id: 'pa_a', providerId: 'ep_app', providerName: 'app-ollama', status: 'active'}];
+  assert.deepEqual(providerChoices(accounts, presets, 'en', name => name === 'app-ollama' ? 'Ollama' : name)
+    .map(choice => [choice.label, choice.custom]), [['Ollama', false]]);
 });

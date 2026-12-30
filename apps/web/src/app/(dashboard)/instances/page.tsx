@@ -8,11 +8,14 @@ import { Modal } from "@/components/Modal";
 import { ConfirmDialog, EmptyState, Icon, PageHeader, StateWord } from "@/components/ui";
 import Link from "next/link";
 
+import type { ManagedApplication } from "@/lib/app-address";
+
 interface Instance {
   id: string;
   name: string;
   color: string;
   modelGroupId: string | null;
+  managedApplication?: ManagedApplication | null;
 }
 interface Group {
   id: string;
@@ -64,26 +67,26 @@ export default function InstancesPage() {
 
   return (
     <div className="page">
-      <PageHeader title={translateInterface("Instances and keys")} description={translateInterface("Each app that uses AI gets an instance: the models it may use, through its model group, and its own API keys.")}
-        actions={<button className="btn-primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} />{translateInterface("New instance")}</button>} />
+      <PageHeader title={translateInterface("Apps and keys")} description={translateInterface("The apps and tools that use your AI. Each has a model group, which holds the models it may use, and its own API keys.")}
+        actions={<button className="btn-primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} />{translateInterface("Add an app or tool")}</button>} />
 
       {error && <div className="notice danger" role="alert"><Icon name="fail" /><div><span>{error}</span>{!loading && <button className="btn-sm" onClick={load}>{translateInterface("Retry")}</button>}</div></div>}
 
       {loading ? (
-        <TableSkeleton label={translateInterface("Loading instances")} columns={[translateInterface("Instance"), translateInterface("ID"), translateInterface("Model group"), ""]} />
+        <TableSkeleton label={translateInterface("Loading apps")} columns={[translateInterface("App"), translateInterface("ID"), translateInterface("Model group"), ""]} />
       ) : instances.length === 0 ? (
-        <EmptyState icon="key" title={translateInterface("No instances yet.")} actions={<button className="btn-primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} />{translateInterface("New instance")}</button>}>
-          <p>{translateInterface("Apps that YouEye connects get one automatically. Create one yourself for any other tool, then give it an API key.")}</p>
+        <EmptyState icon="key" title={translateInterface("No apps yet.")} actions={<button className="btn-primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} />{translateInterface("Add an app or tool")}</button>}>
+          <p>{translateInterface("Apps you install in YouEye appear here by themselves. Add any other app or tool yourself, then give it an API key.")}</p>
         </EmptyState>
       ) : (
-        <ul className="list" aria-label={translateInterface("Instances")}>
+        <ul className="list" aria-label={translateInterface("Apps")}>
           {instances.map((i) => {
             const group = groupName(i.modelGroupId);
             return <li className="list-row wide" key={i.id}>
               <span className="row-lead"><span className="swatch lg" style={{ background: i.color }} aria-hidden="true" /></span>
               <span className="row-main">
                 <Link href={`/instances/${encodeURIComponent(i.id)}`}><strong>{i.name}</strong></Link>
-                <code className="row-sub">{i.id}</code>
+                {i.managedApplication ? <span className="row-sub">{translateInterface("Connected by YouEye")}</span> : <code className="row-sub">{i.id}</code>}
               </span>
               <span className="row-meta">
                 <Icon name="layers" size={16} />
@@ -91,15 +94,15 @@ export default function InstancesPage() {
               </span>
               <span className="row-end">
                 <Link className="btn btn-sm" href={`/instances/${encodeURIComponent(i.id)}`} aria-label={translateInterface("Open {value0}", { value0: i.name })}>{translateInterface("Open")}</Link>
-                <button className="icon-button danger" title={translateInterface("Delete")} aria-label={translateInterface("Delete {name}", { name: i.name })} onClick={() => setRemoving(i)}><Icon name="trash" size={16} /></button>
+                {!i.managedApplication && <button className="icon-button danger" title={translateInterface("Delete")} aria-label={translateInterface("Delete {name}", { name: i.name })} onClick={() => setRemoving(i)}><Icon name="trash" size={16} /></button>}
               </span>
             </li>;
           })}
         </ul>
       )}
 
-      {removing && <ConfirmDialog title={translateInterface("Delete {name}?", {name: removing.name})} confirmLabel={translateInterface("Delete instance and keys")} busy={deleting} busyLabel={translateInterface("Deleting…")} onCancel={() => setRemoving(null)} onConfirm={() => void remove(removing.id)}>
-        <p>{translateInterface("Deleting this instance also removes its API keys. Requests using those keys will stop working.")}</p>
+      {removing && <ConfirmDialog title={translateInterface("Delete {name}?", {name: removing.name})} confirmLabel={translateInterface("Delete app and keys")} busy={deleting} busyLabel={translateInterface("Deleting…")} onCancel={() => setRemoving(null)} onConfirm={() => void remove(removing.id)}>
+        <p>{translateInterface("Its API keys go with it, and requests with them are refused. The app itself is not touched.")}</p>
       </ConfirmDialog>}
       {creating && (
         <CreateInstanceModal
@@ -146,7 +149,7 @@ function CreateInstanceModal({
   }
 
   return (
-    <Modal title={translateInterface("New instance")} onClose={onClose}>
+    <Modal title={translateInterface("Add an app or tool")} onClose={onClose}>
       <form className="form-stack" onSubmit={submit}>
         <div className="field">
           <label htmlFor="new-instance-name">{translateInterface("Name")}</label>

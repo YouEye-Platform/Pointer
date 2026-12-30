@@ -16,6 +16,10 @@ import { syncProviderModels } from "../services/model-sync";
 import { fetchProviderModels } from "../providers/model-discovery";
 import { resolveProviderIconKey } from "../services/brand-icons";
 import { validationErrorBody } from "../services/validation-errors";
+import { ownerServedKinds } from "../services/relay";
+import { MODEL_KINDS, storedModelKinds } from "../services/model-kind";
+import { storedKindEvidence } from "../services/engine-model-metadata";
+import { correctModelKinds } from "../services/stored-kinds";
 
 const app = new Hono<{ Variables: { user: AuthUser } }>();
 app.use("*", authMiddleware);
@@ -88,7 +92,8 @@ app.get("/:id", async (c) => {
   const user = c.get("user");
   const account = await ownedAccount(c.req.param("id"), user.id);
   if (!account) return c.json({ error: "Account not found", code: "account_not_found" }, 404);
-  const [provider, models, credential] = await Promise.all([
+  const [serves, provider, models, credential] = await Promise.all([
+    ownerServedKinds(user.id),
     db.select({
       name: schema.providers.name,
       type: schema.providers.type,
@@ -143,14 +148,34 @@ app.get("/:id", async (c) => {
       return parsed.kind === "oauth2" ? credentialStatus(parsed.value)
         : { status: parsed.kind === "api-key" ? "connected" : "reconnect_required", refreshable: false };
     })() : { status: "not_connected", refreshable: false },
+    // The jobs this connection can be used for, whatever its models do.
+    servedKinds: account.engineProvider ? serves(account.engineProvider) : MODEL_KINDS,
     models: models.map(({ rawMetadata, providerMetadata, discoveredAt, ...model }) => {
       const fallback = manifest?.models?.capabilityFallbacks?.find(row => row.modelId.toLowerCase() === model.rawModelId.toLowerCase())?.supportsTools;
       const evidence = typeof account.capabilityOverrides.tools === "boolean"
         ? toolCapability(account.capabilityOverrides.tools, "endpoint.override", account.updatedAt.toISOString())
         : persistedToolCapability(rawMetadata ?? providerMetadata, rawMetadata != null ? null : model.supportsTools, fallback, discoveredAt?.toISOString() ?? null);
-      return { ...model, supportsTools: toolCapabilityValue(evidence), capabilityEvidence: { tools: evidence } };
+      const known = rawMetadata ?? providerMetadata;
+      return { ...model, kinds: storedModelKinds(known), kindsCorrected: Boolean(storedKindEvidence(known).corrected?.length), supportsTools: toolCapabilityValue(evidence), capabilityEvidence: { tools: evidence } };
     }),
   });
+});
+
+const modelKindsSchema = z.object({
+  providerModelKey: z.string().min(1).max(600),
+  /** What the model does, its main job first; null goes back to what the provider and the catalogues say. */
+  kinds: z.array(z.enum(MODEL_KINDS)).min(1).max(MODEL_KINDS.length).nullable(),
+}).strict();
+
+/** Correct what one of the connection's models does. It holds through every later refresh. */
+app.put("/:id/model-kinds", async c => {
+  const user = c.get("user");
+  const account = await ownedAccount(c.req.param("id"), user.id);
+  if (!account) return c.json({ error: "Account not found", code: "account_not_found" }, 404);
+  const body = modelKindsSchema.safeParse(await c.req.json().catch(() => null));
+  if (!body.success) return c.json(validationErrorBody(body.error), 400);
+  const kinds = await correctModelKinds(account, body.data.providerModelKey, body.data.kinds);
+  return kinds ? c.json({ kinds, corrected: body.data.kinds !== null }) : c.json({ error: "Model not found", code: "model_not_found" }, 404);
 });
 
 app.post("/", async (c) => {

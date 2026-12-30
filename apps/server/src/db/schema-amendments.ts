@@ -127,7 +127,99 @@ const appProviders: SchemaAmendment = {
   },
 };
 
-export const SCHEMA_AMENDMENTS: readonly SchemaAmendment[] = [instanceModelRoutes, appProviders];
+/** One list per job in a model group: which jobs an entry does there, its voice, which jobs an app provider was
+ *  considered for, and which apps built a search on an embedding model. New nullable columns and a table: an older
+ *  release names its columns and never reads these. */
+const groupJobs: SchemaAmendment = {
+  name: "model_group_jobs",
+  async applied(sql) {
+    const [row] = await sql<{ columns: number; uses: boolean }[]>`
+      SELECT (SELECT count(*)::int FROM information_schema.columns WHERE table_schema = current_schema()
+                AND (table_name, column_name) IN (('model_group_entries', 'kinds'), ('model_group_entries', 'voice'),
+                  ('managed_app_provider_people', 'filled'))) AS columns,
+             to_regclass(current_schema() || '.embedding_uses') IS NOT NULL AS uses
+    `;
+    return row?.columns === 3 && row.uses;
+  },
+  async apply(sql) {
+    await sql.unsafe(`
+      ALTER TABLE model_group_entries ADD COLUMN IF NOT EXISTS kinds jsonb, ADD COLUMN IF NOT EXISTS voice text;
+      ALTER TABLE managed_app_provider_people ADD COLUMN IF NOT EXISTS filled jsonb;
+      CREATE TABLE IF NOT EXISTS embedding_uses (
+        instance_id text NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+        provider_id text NOT NULL,
+        model text NOT NULL,
+        first_used_at timestamp with time zone DEFAULT now() NOT NULL,
+        last_used_at timestamp with time zone DEFAULT now() NOT NULL,
+        CONSTRAINT embedding_uses_pkey PRIMARY KEY (instance_id, provider_id, model)
+      );
+    `);
+  },
+};
+
+/** Videos made by a server that answers only when they are finished (services/video-jobs.ts). A new table only: an
+ *  older release never names it. */
+const videoJobs: SchemaAmendment = {
+  name: "video_jobs",
+  async applied(sql) {
+    const [row] = await sql<{ jobs: boolean }[]>`SELECT to_regclass(current_schema() || '.video_jobs') IS NOT NULL AS jobs`;
+    return Boolean(row?.jobs);
+  },
+  async apply(sql) {
+    await sql.unsafe(`
+      CREATE TABLE IF NOT EXISTS video_jobs (
+        id text PRIMARY KEY,
+        user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        instance_id text NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+        connection text NOT NULL,
+        model text NOT NULL,
+        style text NOT NULL,
+        state text NOT NULL,
+        seconds text,
+        size text,
+        file text,
+        error text,
+        created_at timestamp with time zone DEFAULT now() NOT NULL,
+        finished_at timestamp with time zone,
+        CONSTRAINT video_jobs_state_check CHECK (state IN ('waiting', 'in_progress', 'completed', 'failed'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_video_jobs_created ON video_jobs (created_at);
+    `);
+  },
+};
+
+/** What a provider said about a connection's key (services/key-state.ts). A nullable column an older release never
+ *  names. */
+const keyStates: SchemaAmendment = {
+  name: "provider_accounts_key_state",
+  async applied(sql) {
+    const [row] = await sql<{ present: boolean }[]>`
+      SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
+        AND table_name = 'provider_accounts' AND column_name = 'key_state') AS present`;
+    return Boolean(row?.present);
+  },
+  async apply(sql) {
+    await sql.unsafe("ALTER TABLE provider_accounts ADD COLUMN IF NOT EXISTS key_state text");
+  },
+};
+
+/** What a request was for and how much of it (services/usage-amount.ts). Nullable columns an older release never
+ *  names; its own rows read as chat. */
+const usageKinds: SchemaAmendment = {
+  name: "usage_logs_kind",
+  async applied(sql) {
+    const [row] = await sql<{ columns: number }[]>`
+      SELECT count(*)::int AS columns FROM information_schema.columns WHERE table_schema = current_schema()
+        AND table_name = 'usage_logs' AND column_name IN ('kind', 'unit', 'quantity')`;
+    return row?.columns === 3;
+  },
+  async apply(sql) {
+    await sql.unsafe(`ALTER TABLE usage_logs ADD COLUMN IF NOT EXISTS kind text, ADD COLUMN IF NOT EXISTS unit text,
+      ADD COLUMN IF NOT EXISTS quantity numeric`);
+  },
+};
+
+export const SCHEMA_AMENDMENTS: readonly SchemaAmendment[] = [instanceModelRoutes, appProviders, groupJobs, videoJobs, keyStates, usageKinds];
 
 export async function pendingSchemaAmendments(sql: Sql, amendments: readonly SchemaAmendment[] = SCHEMA_AMENDMENTS) {
   const pending: SchemaAmendment[] = [];

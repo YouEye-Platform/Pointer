@@ -548,7 +548,14 @@ function selectCanonicalName(input: {
     || left.observation.id.localeCompare(right.observation.id));
 
   const reviewed = input.reviewedName?.trim();
-  const selected = candidates[0];
+  // The newest of the best names counts. Which of the sources that say the same name is written down must not follow
+  // the time they were read: with one app's models in several people's inventories, each person's sync would make
+  // theirs the name's source, and write a whole new generation in which nothing changed.
+  const newest = candidates[0];
+  const selected = candidates.filter((candidate) => candidate.score === newest?.score && candidate.value === newest.value)
+    .sort((left, right) => left.observation.sourceId.localeCompare(right.observation.sourceId)
+      || left.observation.nativeId.localeCompare(right.observation.nativeId)
+      || left.observation.id.localeCompare(right.observation.id))[0];
   const reviewedPrefix = reviewed ? creatorPrefix(reviewed, creatorAliases) : null;
   const selectedName = reviewed
     ? (reviewedPrefix ? reviewed.slice(reviewed.indexOf(":") + 1).trim() : reviewed)
@@ -872,11 +879,13 @@ export function buildCatalogGenerationPlan(input: {
   });
   const organizationIds = new Set(organizations.map((organization) => organization.id));
   const uniqueAliases = [...new Map(aliases.map((alias) => [`${alias.sourceId}\u0000${alias.alias}\u0000${alias.entityId}`, alias])).values()];
+  const decisions = [...resolved.decisions].sort((left, right) => left.observationId.localeCompare(right.observationId));
   const result = {
     snapshots: [...input.snapshots].sort((left, right) => left.sourceId.localeCompare(right.sourceId)),
     entities: entities.sort((left, right) => left.id.localeCompare(right.id)),
     organizations,
-    decisions: resolved.decisions,
+    // In one order whatever the database's: it is part of the content hash, and so is the order of the collisions.
+    decisions,
     links: links.sort((left, right) => left.observationId.localeCompare(right.observationId)),
     aliases: uniqueAliases.sort((left, right) => `${left.sourceId}\u0000${left.alias}\u0000${left.entityId}`.localeCompare(`${right.sourceId}\u0000${right.alias}\u0000${right.entityId}`)),
     nameClaims: [...nameSelections.values()].flatMap((selection) => selection.nameClaims)
@@ -884,7 +893,7 @@ export function buildCatalogGenerationPlan(input: {
     routes: routes.sort((left, right) => left.providerModelId.localeCompare(right.providerModelId)),
     benchmarks: benchmarkLinks.sort((left, right) => `${left.benchmarkId}\u0000${left.sourceModel}`.localeCompare(`${right.benchmarkId}\u0000${right.sourceModel}`)),
     assets: [...(input.activeAssets ?? [])].filter((asset) => organizationIds.has(asset.organizationId)).sort((left, right) => left.id.localeCompare(right.id)),
-    collisions: resolved.decisions.filter((item) => item.state === "ambiguous")
+    collisions: decisions.filter((item) => item.state === "ambiguous")
       .map((item) => ({ observationId: item.observationId, candidates: item.candidateEntityIds })),
   } satisfies CatalogGenerationPlan;
   validateCatalogGenerationPlan(result, input.observations, options);

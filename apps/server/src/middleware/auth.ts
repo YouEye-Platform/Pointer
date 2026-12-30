@@ -141,55 +141,102 @@ function keyFetchReason(error: unknown) {
   return error instanceof jose.errors.JWKSTimeout ? "key_fetch_timeout" : "key_fetch_failed";
 }
 
-let remoteJwks: ReturnType<typeof jose.createRemoteJWKSet> | null = null;
-let warmedWithoutRequest = false;
-let firstKeyMissReload: Promise<void> | undefined;
+type PlatformKeyOptions = { jwksUrl: string; jwksCooldownSeconds: number; jwksCacheSeconds: number; timeoutMs?: number };
+
+/** YouEye ID's signing keys: one cache for the warm-up and for every request. */
+export function createPlatformKeys(options: PlatformKeyOptions) {
+  const keys = jose.createRemoteJWKSet(new URL(options.jwksUrl), {
+    cooldownDuration: options.jwksCooldownSeconds * 1000,
+    cacheMaxAge: options.jwksCacheSeconds * 1000,
+    timeoutDuration: options.timeoutMs ?? 5_000,
+    // Keep a stalled response body under the same deadline. JOSE reports JSON parse errors generically,
+    // so read the body here where a timeout can still be distinguished from malformed JSON.
+    [jose.customFetch]: async (url, options) => {
+      try {
+        const response = await fetch(url, options);
+        if (response.status !== 200) {
+          await response.body?.cancel().catch(() => undefined);
+          return response;
+        }
+        return new Response(await response.arrayBuffer());
+      } catch (error) {
+        throw options.signal?.reason ?? error;
+      }
+    },
+  });
+  let warmedWithoutRequest = false;
+  let missReload: Promise<void> | undefined;
+  let missReloadFailed = false;
+
+  /** Warm the cache. The listener can start while YouEye ID is coming up. */
+  function warm() {
+    let delay = 1_000;
+    warmedWithoutRequest = true;
+    async function read() {
+      if (keys.fresh) return;
+      try {
+        await keys.reload();
+      } catch (error) {
+        console.warn(`[platform-auth] key warm-up: ${keyFetchReason(error)}`);
+        setTimeout(() => {
+          if (!keys.jwks()) void read();
+        }, delay).unref();
+        delay = Math.min(delay * 2, 60_000);
+      }
+    }
+    void read();
+  }
+
+  async function readKey(header: Parameters<jose.JWTVerifyGetKey>[0], jws: Parameters<jose.JWTVerifyGetKey>[1]) {
+    try {
+      const key = await keys(header, jws);
+      warmedWithoutRequest = false;
+      return key;
+    } catch (error) {
+      if (!(error instanceof jose.errors.JWKSNoMatchingKey)
+        || (!warmedWithoutRequest && !missReload && !missReloadFailed)) throw error;
+      // One refresh if ID rotated after warm-up, before any request found a key. Later misses use JOSE's cooldown.
+      // A refresh that failed says nothing about the key: this request's second try and the next request read again,
+      // so the key is refused only by a list that was really read.
+      warmedWithoutRequest = false;
+      missReload ??= keys.reload()
+        .then(() => { missReloadFailed = false; }, failure => { missReloadFailed = true; throw failure; })
+        .finally(() => { missReload = undefined; });
+      await missReload;
+      return keys(header, jws);
+    }
+  }
+
+  /** The key of an assertion, or the reason there is none: `signature` only when the keys were read. */
+  const get: jose.JWTVerifyGetKey = async (header, jws) => {
+    try {
+      try {
+        return await readKey(header, jws);
+      } catch (error) {
+        if (!(error instanceof jose.errors.JWKSTimeout)) throw error;
+        // The first fetch may have raced YouEye ID's startup. JOSE joins concurrent fetches.
+        return await readKey(header, jws);
+      }
+    } catch (error) {
+      if (error instanceof jose.errors.JWKSNoMatchingKey || error instanceof jose.errors.JWKSMultipleMatchingKeys) {
+        throw new PlatformAuthFailure("signature");
+      }
+      throw new PlatformAuthFailure(keyFetchReason(error));
+    }
+  };
+  return { warm, get };
+}
+
+let platformKeys: ReturnType<typeof createPlatformKeys> | null = null;
 
 function platformKeySet() {
   if (!config.platform) throw new Error("Managed platform configuration is unavailable");
-  if (!remoteJwks) {
-    remoteJwks = jose.createRemoteJWKSet(new URL(config.platform.jwksUrl), {
-      cooldownDuration: config.platform.jwksCooldownSeconds * 1000,
-      cacheMaxAge: config.platform.jwksCacheSeconds * 1000,
-      timeoutDuration: 5_000,
-      // Keep a stalled response body under the same deadline. JOSE reports JSON parse errors generically,
-      // so read the body here where a timeout can still be distinguished from malformed JSON.
-      [jose.customFetch]: async (url, options) => {
-        try {
-          const response = await fetch(url, options);
-          if (response.status !== 200) {
-            await response.body?.cancel().catch(() => undefined);
-            return response;
-          }
-          return new Response(await response.arrayBuffer());
-        } catch (error) {
-          throw options.signal?.reason ?? error;
-        }
-      },
-    });
-  }
-  return remoteJwks;
+  return platformKeys ??= createPlatformKeys(config.platform);
 }
 
-/** Warm the same cache used by request verification. The listener can start while YouEye ID is coming up. */
+/** Warm the same cache used by request verification. */
 export function warmPlatformKeys() {
-  if (!config.platform) return;
-  const keys = platformKeySet();
-  let delay = 1_000;
-  warmedWithoutRequest = true;
-  async function warm() {
-    if (keys.fresh) return;
-    try {
-      await keys.reload();
-    } catch (error) {
-      console.warn(`[platform-auth] key warm-up: ${keyFetchReason(error)}`);
-      setTimeout(() => {
-        if (!keys.jwks()) void warm();
-      }, delay).unref();
-      delay = Math.min(delay * 2, 60_000);
-    }
-  }
-  void warm();
+  if (config.platform) platformKeySet().warm();
 }
 
 export async function verifyPlatformAssertionWithKeySet(
@@ -284,37 +331,7 @@ export async function verifyPlatformAssertionWithKeySet(
 }
 
 export async function verifyPlatformAssertion(token: string): Promise<PlatformClaims> {
-  const keys = platformKeySet();
-  return verifyPlatformAssertionWithKeySet(token, async (header, jws) => {
-    const readKey = async () => {
-      try {
-        const key = await keys(header, jws);
-        warmedWithoutRequest = false;
-        return key;
-      } catch (error) {
-        if (!(error instanceof jose.errors.JWKSNoMatchingKey) || (!warmedWithoutRequest && !firstKeyMissReload)) throw error;
-        // One refresh if ID rotated after warm-up, before any request found a key. Later misses use JOSE's cooldown.
-        warmedWithoutRequest = false;
-        firstKeyMissReload ??= keys.reload().finally(() => { firstKeyMissReload = undefined; });
-        await firstKeyMissReload;
-        return keys(header, jws);
-      }
-    };
-    try {
-      try {
-        return await readKey();
-      } catch (error) {
-        if (!(error instanceof jose.errors.JWKSTimeout)) throw error;
-        // The first fetch may have raced YouEye ID's startup. JOSE joins concurrent fetches.
-        return await readKey();
-      }
-    } catch (error) {
-      if (error instanceof jose.errors.JWKSNoMatchingKey || error instanceof jose.errors.JWKSMultipleMatchingKeys) {
-        throw new PlatformAuthFailure("signature");
-      }
-      throw new PlatformAuthFailure(keyFetchReason(error));
-    }
-  });
+  return verifyPlatformAssertionWithKeySet(token, platformKeySet().get);
 }
 
 function assertionFailure(error: unknown): AuthFailure {

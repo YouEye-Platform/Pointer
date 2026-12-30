@@ -11,6 +11,8 @@ test.skipIf(!enabled)('controlled initial-200 premature failure retains actual r
  const owner='failure-engine-'+crypto.randomUUID();let sends=0;
  const provider=Bun.serve({hostname:'127.0.0.1',port:0,fetch(req){
   if(new URL(req.url).pathname.endsWith('/models'))return Response.json({data:[{id:'owned-model'}]});
+  // The other lists Pointer asks a server on the owner's network for.
+  if(req.method==='GET')return new Response(null,{status:404});
   sends++;
   return new Response([
    {type:'response.created',response:{id:'resp_owned',object:'response',status:'in_progress',output:[]}},

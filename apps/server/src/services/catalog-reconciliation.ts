@@ -939,12 +939,46 @@ export async function dryRunCatalogGarbageCollection(options: { now?: Date; rete
   });
 }
 
-let reconciliationInFlight: Promise<Awaited<ReturnType<typeof reconcileCatalog>>> | null = null;
+/** How long a rebuild waits for the changes under way (see holdCatalogRebuild), so none of them can keep it back. */
+const REBUILD_HOLD_MS = 10_000;
+const rebuildHolds = new Set<Promise<void>>();
 
-export function scheduleCatalogReconciliation() {
-  if (reconciliationInFlight) return reconciliationInFlight;
-  reconciliationInFlight = reconcileCatalog().finally(() => {
-    reconciliationInFlight = null;
-  });
-  return reconciliationInFlight;
+/**
+ * Changes to the catalog's data are on their way (a person's models being saved, a pass over several people): a
+ * rebuild that has not started waits for them, so one rebuild serves them all. Call the result once their own
+ * `scheduleCatalogReconciliation` was asked for, or there is none to ask for.
+ */
+export function holdCatalogRebuild(): () => void {
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  rebuildHolds.add(hold);
+  return () => { rebuildHolds.delete(hold); release(); };
+}
+
+type Rebuild = ReturnType<typeof reconcileCatalog>;
+let runningRebuild: Rebuild | undefined;
+let nextRebuild: Rebuild | undefined;
+
+/**
+ * Rebuild the catalog with everything saved so far. One rebuild at a time serves everybody: whoever asks while one
+ * runs shares the next, which starts after it (the running one may have read the data before it was saved). Settles
+ * with that rebuild; one that fails fails everyone who shares it, and the next starts afresh.
+ */
+export function scheduleCatalogReconciliation(): Rebuild {
+  if (nextRebuild) return nextRebuild;
+  const previous = runningRebuild;
+  nextRebuild = (async () => {
+    await previous?.catch(() => undefined);
+    if (rebuildHolds.size) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([Promise.all(rebuildHolds), new Promise(resolve => { timer = setTimeout(resolve, REBUILD_HOLD_MS); })]);
+      clearTimeout(timer);
+    }
+    // From here on a new change is not in this rebuild.
+    runningRebuild = nextRebuild;
+    nextRebuild = undefined;
+    try { return await reconcileCatalog(); }
+    finally { runningRebuild = undefined; }
+  })();
+  return nextRebuild;
 }

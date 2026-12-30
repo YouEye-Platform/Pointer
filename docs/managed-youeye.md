@@ -112,16 +112,17 @@ than install metadata, events, logs, or API responses after delivery.
 ## Provider accounts and routing
 
 A provider is a reusable protocol definition. A provider account is one
-user's nickname, credential, optional custom base URL, and status. A user may
-connect the same provider repeatedly. API-key and OAuth device credentials are
-stored against the exact account, and a model-group entry records the selected
+user's nickname, optional custom base URL, and status. A user may
+connect the same provider repeatedly. API keys and sign-ins are
+kept in the private configuration of that user's engine, not in the database,
+and a model-group entry records the selected
 provider account internally. Public inference discovery continues to show the
 model's human name; it never exposes provider account IDs or nicknames.
 
 When several owned accounts can serve the same provider route, management must
 supply `providerAccountId`; Pointer never picks one implicitly and never falls
-back to a different account after an upstream error. Custom base URLs use public HTTPS by default. An installation can enable local
-HTTP/HTTPS with `POINTER_ALLOW_LOCAL_ENDPOINTS=true`; account ownership, metadata
+back to a different account after an upstream error. Custom base URLs use public HTTPS by default. A connection to a server on the
+home network is allowed one by one (`allowPrivateNetwork`); account ownership, metadata
 address blocks, pinned DNS, verified TLS and redirect refusal still apply. See
 [endpoint capabilities](gateway-capabilities.md).
 
@@ -167,11 +168,12 @@ The routes are in the [platform contract](reference/server/managed-platform.md#a
 
 ## YouEye lifecycle and recovery
 
-YouEye provisions Pointer as the `youeye-pointer` core LXC, uses a dedicated
-`pointer` database in the shared PostgreSQL service, stores only generated
-Pointer secrets below `/var/lib/youeye/pointer`, and writes a mode-0600 runtime
-environment. It runs the artifact's migration entrypoint before starting or
-restarting the service. The Pointer database and secret directory are included
+YouEye runs Pointer in its own core container, `youeye-pointer`, from a container
+image that an update replaces whole. It uses a dedicated `pointer` database in the
+shared PostgreSQL service and keeps the generated secrets and every
+user's engine state outside the image, below `/var/lib/youeye/pointer`. The
+image's migration entrypoint runs before the service starts.
+The Pointer database and that directory are included
 in encrypted core backup and restore; Pointer is quiesced with the other core
 services.
 
@@ -181,12 +183,8 @@ migration runner, numbered SQL migrations, provider manifests, package
 metadata and a source-bound `release-manifest.json`; it contains no Web UI,
 credentials, or legal files not established by Pointer-owned repository context.
 
-A development build of a pushed Pointer commit can be applied to one test box
-before release. The deployment runs migrations from the candidate,
-atomically swaps `/opt/pointer`, preserves `/etc/youeye-pointer.env` and all
-database/provider state, checks both `/readyz` listeners, and automatically
-restores the pre-deploy VM checkpoint on failure. It does not create a tag,
-public release, or appliance.
+A development build of a pushed Pointer commit can be tried on one test box
+before release. It creates no tag, public release, or appliance.
 
 ## Integration checks
 

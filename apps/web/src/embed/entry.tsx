@@ -24,7 +24,7 @@ const routes: Record<string, React.ComponentType> = {
   routing: Routing, dashboard: Dashboard, connections: Connections, models: Models, groups: Groups,
   instances: Instances, keys: Keys, "test-model": TestModel, admin: Admin, providers: Providers,
 };
-const details: Record<string, React.ComponentType> = { models: Model, groups: Group, instances: Instance, keys: Key, providers: Provider };
+const details: Record<string, React.ComponentType> = { models: Model, groups: Group, instances: Instance, keys: Key, providers: Provider, "test-model": TestModel };
 function App() {
   const translateInterface = usePointerTranslations();
 

@@ -89,6 +89,8 @@ export interface CatalogModel {
   modelIconKey: string | null;
   description: string | null;
   kind?: ModelKind;
+  /** What else the model does, besides its type. */
+  alsoKinds?: ModelKind[];
   contextWindow: number | null;
   maxOutput: number | null;
   capabilities: { reasoning: boolean; vision: boolean; tools: boolean; streaming: boolean };

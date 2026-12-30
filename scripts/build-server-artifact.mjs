@@ -12,9 +12,11 @@ import {
   command,
   output,
 } from "./release-lib.mjs";
+import { BUN_VERSION, checkBunLicense } from "./bun-license.mjs";
 
 const metadata = releaseMetadata();
-if (output('bun', ['--version']) !== '1.5.0') throw new Error('The server artifact requires Bun 1.5.0');
+if (output('bun', ['--version']) !== BUN_VERSION) throw new Error(`The server artifact requires Bun ${BUN_VERSION}`);
+checkBunLicense(root);
 const stage = resolve(stagingDirectory, "server");
 ensureReleaseDirectories();
 removeOldArchives("server");

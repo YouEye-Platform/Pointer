@@ -11,12 +11,16 @@ import { ensureExternalPerson, type ManagementPrincipal } from "../middleware/au
 import { addGroupEntry } from "../routes/model-groups";
 import { decrypt, encrypt } from "./encryption";
 import { enginePool, initialEngineConfig, onEngineStart } from "./engine";
-import { onCatalogSync, syncEngineCatalog } from "./engine-catalog";
-import { engineOffer, engineProviders, releaseDefault, usableConnections, type EngineProvider } from "./engine-connections";
+import { holdCatalogRebuild } from "./catalog-reconciliation";
+import { onCatalogSync, ownerSyncSaved, ownerSyncUnderWay, syncEngineCatalog } from "./engine-catalog";
+import { engineOffer, engineProviders, refreshEngineModels, releaseDefault, usableConnections, type EngineProvider } from "./engine-connections";
+import { entryJobs } from "./group-jobs";
 import { liveGroupEntries } from "./live-entries";
 import { ManagedServiceError } from "./managed-contracts";
 import { auditManagementAction } from "./management-audit";
-import { storedModelKind } from "./model-kind";
+import { MODEL_KINDS, storedModelKinds, type ModelKind } from "./model-kind";
+import { listFingerprint, readProviderModels } from "./provider-models";
+import { appRecordConnection } from "./relay";
 
 /**
  * App providers: a Market app that serves AI models (an OpenAI-compatible API) is a provider in the YouEye AI of
@@ -33,7 +37,6 @@ import { storedModelKind } from "./model-kind";
 const APP_PROVIDER_ID = /^market:([a-z0-9][a-z0-9-]{0,62})$/;
 /** An icon is a path on the box (the dashboard's own) or an https address. */
 const ICON = /^(\/(?!\/)[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{0,499}|https:\/\/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{1,500})$/;
-const RESYNC_TIMEOUT_MS = 10_000;
 const MAX_BACKOFF_MS = 60 * 60_000;
 
 export const putAppProviderSchema = z.object({
@@ -262,11 +265,52 @@ async function ownerRows(owner: string): Promise<OwnerRow[]> {
 
 const wanted = (row: OwnerRow) => row.person.wanted && !row.provider.deletedAt;
 
-async function engineCall(engine: EngineProcess, path: string, method: string, body?: object) {
+/** A change the engine did not take: its status and what it said, for the log. The message is what a person may see. */
+class EngineRefusal extends Error {
+  constructor(message: string, readonly status: number, readonly reason: string) { super(`${message} (${status})`); this.name = "EngineRefusal"; }
+}
+
+/** What an engine's answer says went wrong: the error text of its JSON, or the text itself. */
+function answerText(text: string): string {
+  try {
+    const value = JSON.parse(text) as { error?: unknown; message?: unknown } | null;
+    const error = value?.error;
+    for (const candidate of [error, (error as { message?: unknown } | null | undefined)?.message, value?.message])
+      if (typeof candidate === "string" && candidate) return candidate;
+  } catch { /* Not JSON. */ }
+  return text;
+}
+
+/** Change the engine; an answer that is not ok (`allow` names one that is fine too) is thrown with its reason. */
+async function engineCall(engine: EngineProcess, path: string, method: string, refusal: string, options: { body?: object; allow?: number } = {}) {
   const response = await engine.management(path, { method,
-    ...(body ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}) });
-  await response.body?.cancel();
-  return response;
+    ...(options.body ? { headers: { "content-type": "application/json" }, body: JSON.stringify(options.body) } : {}) });
+  if (response.ok || response.status === options.allow) { await response.body?.cancel(); return; }
+  throw new EngineRefusal(refusal, response.status, answerText(await response.text().catch(() => "")));
+}
+
+/** Why a change failed, on one short line and without any of the record's secrets (an engine may repeat what it was sent). */
+function refusalReason(error: unknown, provider: ProviderRow | undefined): string {
+  let reason = error instanceof EngineRefusal ? error.reason : error instanceof Error ? `${error.name}: ${error.message}` : "error";
+  const secret = provider ? secretOf(provider) : {};
+  // Also the token alone of a header such as `Bearer <token>`.
+  const values = [secret.key, ...Object.values(secret.headers ?? {}).flatMap(value => [value, ...value.split(/\s+/).filter(part => part.length >= 8)])]
+    .filter((value): value is string => Boolean(value)).sort((a, b) => b.length - a.length);
+  for (const value of values) reason = reason.replaceAll(value, "(hidden)").replaceAll(JSON.stringify(value).slice(1, -1), "(hidden)");
+  return `${error instanceof EngineRefusal ? `${error.status} ` : ""}${reason}`.replace(/[\s\p{Cc}]+/gu, " ").trim().slice(0, 300);
+}
+
+/** The refusal last logged, by person and provider name: each cause is written once, until the engine takes the record. */
+const refusalsLogged = new Map<string, string>();
+/** Write down why an owner's engine refused these names. Those it took start afresh, not those it was not asked about. */
+function logRefusals(owner: string, rows: readonly OwnerRow[], failed: ReadonlyMap<string, unknown>, taken: ReadonlySet<string>) {
+  for (const name of taken) refusalsLogged.delete(askKey(owner, name));
+  for (const [name, error] of failed) {
+    const reason = refusalReason(error, rows.find(row => row.provider.engineName === name)?.provider);
+    if (refusalsLogged.get(askKey(owner, name)) === reason) continue;
+    refusalsLogged.set(askKey(owner, name), reason);
+    console.log(`[pointer] A person's engine refused ${name}: ${reason}`);
+  }
 }
 
 /**
@@ -275,17 +319,18 @@ async function engineCall(engine: EngineProcess, path: string, method: string, b
  * knows (deleted records included) that is not theirs. A name the table does not know is left alone. A name the
  * engine refuses is left as it is and returned in `failed` with why; the other names still go ahead.
  */
-async function reconcileEngine(engine: EngineProcess, rows: readonly OwnerRow[], force: ReadonlySet<string> = new Set()) {
+async function reconcileEngine(engine: EngineProcess, owner: string, rows: readonly OwnerRow[], force: ReadonlySet<string> = new Set()) {
   let engineRows = await engineProviders(engine);
   const failed = new Map<string, unknown>();
+  const taken = new Set<string>();
   const present = () => new Map(engineRows.map(row => [row.name, row]));
   const mine = new Map(rows.filter(wanted).map(row => [row.provider.engineName, row]));
   const known = new Set((await db.select({ name: schema.managedAppProviders.engineName }).from(schema.managedAppProviders)).map(row => row.name));
   for (const name of [...present().keys()].filter(name => known.has(name) && !mine.has(name))) {
     try {
       if (!present().get(name)!.disabled) await releaseDefault(engine, name, engineRows);
-      const response = await engineCall(engine, `/api/providers?name=${encodeURIComponent(name)}`, "DELETE");
-      if (!response.ok && response.status !== 404) throw new Error(`The engine kept ${name} (${response.status})`);
+      await engineCall(engine, `/api/providers?name=${encodeURIComponent(name)}`, "DELETE", `The engine kept ${name}`, { allow: 404 });
+      taken.add(name);
     } catch (error) { failed.set(name, error); }
     engineRows = await engineProviders(engine);
   }
@@ -297,11 +342,14 @@ async function reconcileEngine(engine: EngineProcess, rows: readonly OwnerRow[],
     if (!differs && !force.has(name)) continue;
     try {
       if (current && !current.disabled && body.provider.disabled) await releaseDefault(engine, name, engineRows);
-      const response = await engineCall(engine, "/api/providers", "POST", body);
-      if (!response.ok) throw new Error(`The engine refused ${name} (${response.status})`);
+      await engineCall(engine, "/api/providers", "POST", `The engine refused ${name}`, { body });
+      taken.add(name);
     } catch (error) { failed.set(name, error); }
     engineRows = await engineProviders(engine);
   }
+  // A record that is gone, and the engine's row with it (it may never have had one).
+  for (const row of rows) if (!wanted(row) && !failed.has(row.provider.engineName)) taken.add(row.provider.engineName);
+  logRefusals(owner, rows, failed, taken);
   return { engineRows, failed };
 }
 
@@ -337,34 +385,26 @@ function noteUnread(owner: string, engineName: string, at = Date.now()) {
   if ((engineAsksAgain.get(key) ?? 0) <= at) engineAsksAgain.set(key, at + ENGINE_PAUSE_MS + 500);
 }
 
-/** Ask a provider's engine row to read its app's models now. True when the engine has read them (or never does). */
-async function refreshEngineModels(engine: EngineProcess, name: string): Promise<boolean> {
-  const response = await engine.management("/api/model-discovery/refresh", { method: "POST",
-    headers: { "content-type": "application/json" }, body: JSON.stringify({ provider: name }) });
-  if (!response.ok) { await response.body?.cancel(); return false; }
-  // The engine answers 200 for a read that failed as well, also while it waits 30 s after a failure. A record with
-  // its own fixed list has nothing to read (`applicable: false`).
-  const answer = await response.json() as { applicable?: unknown; discovery?: { status?: unknown } } | null;
-  return answer?.applicable === false || answer?.discovery?.status === "ok";
-}
-
 /** Every engine start puts the owner's app providers right (the queue then marks what it did). */
 onEngineStart(async (engine, owner) => {
   const rows = await ownerRows(owner);
   if (!rows.length) return;
-  const result = await reconcileEngine(engine, rows).catch(() => undefined);
+  const result = await reconcileEngine(engine, owner, rows).catch(() => undefined);
   if (!result || result.failed.size) console.log("[pointer] App providers could not all be checked at an engine start; the queue tries again");
 });
 
 /** What an owner's job does in their engine, and what the catalog step needs to know afterwards. */
 export type AppProviderRunner = {
   run: (owner: string, action: (engine: EngineProcess) => Promise<Response>) => Promise<Response>;
-  /** `onRead` is called once the sync has read the engine; the rest of it needs none. */
-  sync: (owner: string, onRead: () => void) => Promise<unknown>;
+  /**
+   * `onRead` is called once the sync has read the engine; the rest of it needs none. `onSaved` once the models are
+   * saved: only the catalog rebuild, which serves everyone who waits for one, is left.
+   */
+  sync: (owner: string, onRead: () => void, onSaved: () => void) => Promise<unknown>;
 };
 const defaultRunner: AppProviderRunner = {
   run: (owner, action) => enginePool.run(owner, initialEngineConfig, action),
-  sync: (owner, onRead) => syncEngineCatalog(owner, false, onRead),
+  sync: (owner, onRead, onSaved) => syncEngineCatalog(owner, false, onRead, onSaved),
 };
 
 /** Whether a row needs its owner's engine: a change not taken yet, a removal, or models to read again. */
@@ -372,8 +412,11 @@ const needsWork = (row: OwnerRow) => wanted(row)
   ? row.person.applied !== target(row.provider, row.person) || row.person.refreshModels
   : row.person.applied !== REMOVED;
 
-/** Apply due provider changes for one person, joining their queue turn before reading their model inventory. */
-export function processAppProviderOwner(owner: string, runner: AppProviderRunner = defaultRunner) {
+/**
+ * Apply due provider changes for one person, joining their queue turn before reading their model inventory. `onSaved`:
+ * their models are saved, and the turn waits only for the catalog rebuild (not called when the turn ends before that).
+ */
+export function processAppProviderOwner(owner: string, runner: AppProviderRunner = defaultRunner, onSaved: () => void = () => {}) {
   return ownerTurn(owner, async () => {
     const rows = await ownerRows(owner);
     const now = new Date();
@@ -393,7 +436,7 @@ export function processAppProviderOwner(owner: string, runner: AppProviderRunner
       return `${Math.round(wait / 1000)} s`;
     };
     try {
-      const { refused, unread } = await processOwner(owner, runner, rows, work);
+      const { refused, unread } = await processOwner(owner, runner, rows, work, onSaved);
       // A read that failed is tried again when the engine asks again, however long the rest of this turn took.
       const pausedSince = (names: readonly string[]) =>
         Math.max(...names.map(name => engineAsksAgain.get(askKey(owner, name)) ?? Date.now() + ENGINE_PAUSE_MS)) - ENGINE_PAUSE_MS;
@@ -417,7 +460,8 @@ export async function prepareAppProviderModels(owner: string) {
   await processAppProviderOwner(owner);
 }
 
-async function processOwner(owner: string, runner: AppProviderRunner, rows: OwnerRow[], work: OwnerRow[]): Promise<TurnOutcome> {
+async function processOwner(owner: string, runner: AppProviderRunner, rows: OwnerRow[], work: OwnerRow[],
+  onSaved: () => void): Promise<TurnOutcome> {
   const fresh = new Set(rows.filter(row => wanted(row) && (row.person.pick === null || row.person.pick === "pending")).map(row => row.provider.engineName));
   const decided = new Map<string, "pending" | "none">();
   let refused: string[] = [];
@@ -426,6 +470,9 @@ async function processOwner(owner: string, runner: AppProviderRunner, rows: Owne
   // Taken now: when the app starts again while the engine works, what this turn finds says nothing about that start.
   const vain = new Map(work.map(row => [row.provider.id, vainOf(row.provider.id)]));
   let synced: Promise<unknown> | undefined;
+  // This turn's sync comes after one of the person's that is under way, and would keep the engine from others while it
+  // waits.
+  await ownerSyncSaved(owner);
   const response = await runner.run(owner, async engine => {
     const offer = await engineOffer(engine);
     const before = await usableConnections(engine, await engineProviders(engine), offer);
@@ -436,7 +483,7 @@ async function processOwner(owner: string, runner: AppProviderRunner, rows: Owne
       decided.set(row.provider.engineName, other ? "none" : "pending");
     }
     const force = new Set(work.filter(row => wanted(row) && row.person.applied !== target(row.provider, row.person)).map(row => row.provider.engineName));
-    const { engineRows, failed } = await reconcileEngine(engine, rows, force);
+    const { engineRows, failed } = await reconcileEngine(engine, owner, rows, force);
     refused = [...failed.keys()];
     for (const row of work.filter(row => wanted(row) && row.person.refreshModels && row.provider.state === "running" && !row.person.paused
       && !failed.has(row.provider.engineName))) {
@@ -447,12 +494,14 @@ async function processOwner(owner: string, runner: AppProviderRunner, rows: Owne
     }
     const after = await usableConnections(engine, engineRows, offer);
     // While this engine is held: another one, started for the sync alone, would have to read the apps again. Held only
-    // until the sync has read it: the catalog rebuild after that takes seconds, and others need the slot.
-    await new Promise<void>((resolve, reject) => { synced = runner.sync(owner, resolve); synced.then(() => resolve(), reject); });
+    // until the sync has read it: the catalog rebuild after that takes seconds, and others need the slot. When another
+    // sync of the person began meanwhile, this one would wait for it to save: it then runs below, without the engine
+    // (which stays up for a while when nobody else needs its place).
+    if (!ownerSyncUnderWay(owner)) await new Promise<void>((resolve, reject) => { synced = runner.sync(owner, resolve, onSaved); synced.then(() => resolve(), reject); });
     return Response.json({ usable: [...after].filter(([, ok]) => ok).map(([name]) => name) });
   });
   const usable = new Set(((await response.json()) as { usable: string[] }).usable);
-  await synced;
+  await (synced ?? runner.sync(owner, () => {}, onSaved));
   // The engine read the app's list and still offers none of it: asking again would wake it for nothing.
   for (const row of read) {
     if (await catalogHasModels(owner, row.provider.engineName)) vain.get(row.provider.id)?.delete(owner);
@@ -481,16 +530,17 @@ async function processOwner(owner: string, runner: AppProviderRunner, rows: Owne
       .where(and(eq(schema.managedAppProviderPeople.providerId, row.provider.id), eq(schema.managedAppProviderPeople.userId, owner),
         sameTime(schema.managedAppProviderPeople.updatedAt, row.person.updatedAt)));
   }
+  await fillJobs(owner);
   return { refused, unread };
 }
 
 // ── The pick ─────────────────────────────────────────────────
 
-/** An app's chat models in its own order: an id naming an embedding model is skipped. */
-export function pickOrder(appOrder: readonly string[] | null, accountModels: readonly { id: string; raw: unknown }[]): string[] {
-  const kinds = new Map(accountModels.map(row => [row.id, storedModelKind(row.raw)]));
+/** An app's models in its own order; those that chat, or whose main job is another one. */
+export function pickOrder(appOrder: readonly string[] | null, accountModels: readonly { id: string; raw: unknown }[], job: ModelKind = "chat"): string[] {
+  const kinds = new Map(accountModels.map(row => [row.id, storedModelKinds(row.raw)]));
   const order = [...(appOrder ?? []).filter(id => kinds.has(id)), ...accountModels.map(row => row.id).filter(id => !(appOrder ?? []).includes(id))];
-  return order.filter(id => !/embed/i.test(id) && kinds.get(id) === "chat");
+  return order.filter(id => job === "chat" ? kinds.get(id)?.includes("chat") : kinds.get(id)?.[0] === job);
 }
 
 /**
@@ -509,9 +559,9 @@ async function pickModels(owner: string, rows: readonly OwnerRow[], decided: Rea
       .where(and(eq(schema.modelGroups.userId, owner), eq(schema.modelGroups.isDefault, true))).limit(1);
     const other = [...usable].some(other => other !== name && !fresh.has(other))
       || [...picks.values()].some(value => value.pick === "done");
-    if (!group || other || (await liveGroupEntries(owner, [group.id])).size) { picks.set(name, { pick: "none" }); continue; }
+    if (!group || other || (await liveGroupEntries(owner, [group.id], "chat")).size) { picks.set(name, { pick: "none" }); continue; }
     if (row.provider.state !== "running" || row.person.paused || !usable.has(name)) { if (pick !== row.person.pick) picks.set(name, { pick }); continue; }
-    const choice = await firstChatRoute(owner, name, Array.isArray(row.provider.modelIds) ? row.provider.modelIds as string[] : null);
+    const choice = firstRoute(await appRoutes(owner, name), row.provider.modelIds);
     if (!choice) { if (pick !== row.person.pick) picks.set(name, { pick }); continue; }
     const added = await addGroupEntry(owner, group.id, choice.input, { first: true });
     if ("entry" in added) picks.set(name, { pick: "done", picked: choice.model });
@@ -523,16 +573,16 @@ async function pickModels(owner: string, rows: readonly OwnerRow[], decided: Rea
   return picks;
 }
 
-/** The first chat model an app provider serves the owner, in the app's order, with the catalog entity its route has. */
-async function firstChatRoute(owner: string, engineName: string, appOrder: string[] | null) {
+/** The models an app provider serves the owner, each with the catalog entity its route has. */
+async function appRoutes(owner: string, engineName: string) {
   const [account] = await db.select({ id: schema.providerAccounts.id }).from(schema.providerAccounts).where(and(
     eq(schema.providerAccounts.userId, owner), eq(schema.providerAccounts.engineProvider, engineName), eq(schema.providerAccounts.status, "active"),
   )).limit(1);
-  if (!account) return undefined;
+  if (!account) return [];
   const [active] = await db.select({ id: schema.catalogGenerations.id }).from(schema.catalogGenerations)
     .where(eq(schema.catalogGenerations.state, "active")).limit(1);
-  if (!active) return undefined;
-  const models = await db.select({ key: schema.providerModels.id, id: schema.providerModels.providerModelId, raw: schema.providerModels.rawMetadata,
+  if (!active) return [];
+  const rows = await db.select({ key: schema.providerModels.id, id: schema.providerModels.providerModelId, raw: schema.providerModels.rawMetadata,
     entity: schema.catalogGenerationProviderRoutes.entityId })
     .from(schema.providerAccountModels)
     .innerJoin(schema.providerModels, eq(schema.providerModels.id, schema.providerAccountModels.providerModelId))
@@ -542,10 +592,60 @@ async function firstChatRoute(owner: string, engineName: string, appOrder: strin
     ))
     .where(eq(schema.providerAccountModels.providerAccountId, account.id))
     .orderBy(asc(schema.providerModels.providerModelId));
-  const [model] = pickOrder(appOrder, models);
-  const row = models.find(candidate => candidate.id === model);
-  if (!row) return undefined;
-  return { model: row.id, input: { catalogEntityId: row.entity, providerModelKey: row.key, providerAccountId: account.id } };
+  return rows.map(row => ({ ...row, accountId: account.id }));
+}
+
+/** The first model for a job an app provider serves the owner, in the app's order. */
+function firstRoute(routes: Awaited<ReturnType<typeof appRoutes>>, appOrder: unknown, job: ModelKind = "chat") {
+  const [model] = pickOrder(Array.isArray(appOrder) ? appOrder as string[] : null, routes, job);
+  const row = routes.find(candidate => candidate.id === model);
+  return row && { model: row.id, input: { catalogEntityId: row.entity, providerModelKey: row.key, providerAccountId: row.accountId } };
+}
+
+/**
+ * The jobs besides chat: the first time an app of the owner has a model for one, that model fills it in their default
+ * group if the job is empty. Each app is considered once per job, so a model a person removed is never put back, and
+ * one that came to a job with a model already stays out. Only apps on the box fill anything; a provider that costs
+ * money never does.
+ */
+async function fillJobs(owner: string) {
+  const rows = (await ownerRows(owner)).filter(row => wanted(row) && row.provider.state === "running" && !row.person.paused);
+  if (!rows.length) return;
+  const [group] = await db.select({ id: schema.modelGroups.id }).from(schema.modelGroups)
+    .where(and(eq(schema.modelGroups.userId, owner), eq(schema.modelGroups.isDefault, true))).limit(1);
+  if (!group) return;
+  for (const row of rows) {
+    const routes = await appRoutes(owner, row.provider.engineName);
+    const filled: Record<string, string | null> = { ...row.person.filled };
+    const before = JSON.stringify(filled);
+    for (const job of MODEL_KINDS.filter(kind => kind !== "chat" && !Object.hasOwn(filled, kind))) {
+      const choice = firstRoute(routes, row.provider.modelIds, job);
+      if (!choice) continue;
+      // Any entry counts, also one that is switched off or whose provider is away: the person has chosen.
+      if (await groupHasJob(group.id, job)) { filled[job] = null; continue; }
+      const added = await addGroupEntry(owner, group.id, { ...choice.input, kind: job });
+      if ("entry" in added) filled[job] = choice.model;
+      else console.log(`[pointer] A model of ${row.provider.engineName} could not be added for ${job} (${"code" in added ? added.code : added.error}); the next sync tries again`);
+    }
+    // Not `updated_at`: it says when the person's connection changed, which a turn under way compares.
+    if (JSON.stringify(filled) !== before) await db.update(schema.managedAppProviderPeople).set({ filled })
+      .where(and(eq(schema.managedAppProviderPeople.providerId, row.provider.id), eq(schema.managedAppProviderPeople.userId, owner)));
+  }
+}
+
+/** At a start: apps from before there were lists per job, and models whose type this release reads better, fill theirs. */
+export async function fillEveryonesJobs() {
+  const owners = await db.selectDistinct({ id: schema.managedAppProviderPeople.userId }).from(schema.managedAppProviderPeople)
+    .innerJoin(schema.managedAppProviders, eq(schema.managedAppProviders.id, schema.managedAppProviderPeople.providerId))
+    .where(and(eq(schema.managedAppProviderPeople.wanted, true), eq(schema.managedAppProviders.state, "running"), isNull(schema.managedAppProviders.deletedAt)));
+  for (const { id } of owners) await ownerTurn(id, () => fillJobs(id));
+}
+
+async function groupHasJob(groupId: string, job: ModelKind) {
+  const rows = await db.select({ kinds: schema.modelGroupEntries.kinds, raw: schema.providerModels.rawMetadata }).from(schema.modelGroupEntries)
+    .leftJoin(schema.providerModels, eq(schema.providerModels.id, schema.modelGroupEntries.providerModelKey))
+    .where(eq(schema.modelGroupEntries.groupId, groupId));
+  return rows.some(row => entryJobs(row, row.raw).includes(job));
 }
 
 // ── The queue ────────────────────────────────────────────────
@@ -563,13 +663,32 @@ async function dueOwners(): Promise<string[]> {
   return [...rows].map(row => row.user_id);
 }
 
-/** Work the queue once: one owner at a time; an owner whose engine fails waits (30 s, doubling, at most an hour). */
+/**
+ * Work the queue once: one owner's engine at a time; an owner whose engine fails waits (30 s, doubling, at most an
+ * hour). The next owner's turn starts once the models of the one before are saved: a catalog rebuild takes seconds, and
+ * waits for the pass, so one serves everyone in it. It does not wait while the pass itself waits for a turn that began
+ * elsewhere (Test model): that turn may need the rebuild to end.
+ */
 export async function runAppProviderQueue(runner: AppProviderRunner = defaultRunner) {
-  let failed = 0;
-  for (const owner of await dueOwners()) {
-    if (!await processAppProviderOwner(owner, runner)) failed++;
-  }
-  return { failed };
+  const turns: Promise<boolean>[] = [];
+  let release = holdCatalogRebuild();
+  try {
+    for (const owner of await dueOwners()) {
+      while (ownerTurns.has(owner)) {
+        release();
+        await ownerTurns.get(owner);
+        release = holdCatalogRebuild();
+      }
+      await new Promise<void>(next => {
+        const turn = processAppProviderOwner(owner, runner, next);
+        turns.push(turn);
+        turn.then(() => next(), () => next());
+      });
+    }
+  } finally { release(); }
+  const done = await Promise.allSettled(turns);
+  for (const turn of done) if (turn.status === "rejected") throw turn.reason;
+  return { failed: done.filter(turn => turn.status === "fulfilled" && !turn.value).length };
 }
 
 let queueRun: Promise<void> | undefined;
@@ -593,22 +712,8 @@ export const appProviderQueueIdle = () => queueRun ?? Promise.resolve();
 
 // ── Models that arrive later ─────────────────────────────────
 
-/** The app's own model list (`GET <base_url>/models`), in its order, or undefined when it does not answer. */
-async function readAppModels(provider: ProviderRow): Promise<string[] | undefined> {
-  const config = provider.config as StoredConfig;
-  const secret = secretOf(provider);
-  try {
-    const response = await fetch(`${config.base_url.replace(/\/+$/, "")}/models`, {
-      headers: { accept: "application/json", ...(secret.headers ?? {}), ...(secret.key ? { authorization: `Bearer ${secret.key}` } : {}) },
-      redirect: "error", signal: AbortSignal.timeout(RESYNC_TIMEOUT_MS),
-    });
-    if (!response.ok) { await response.body?.cancel(); return undefined; }
-    const value = await response.json() as { data?: unknown };
-    if (!Array.isArray(value?.data)) return undefined;
-    const ids = value.data.map(row => (row as { id?: unknown })?.id).filter((id): id is string => typeof id === "string" && id.length > 0 && id.length <= 300);
-    return [...new Set(ids)].slice(0, 1_000);
-  } catch { return undefined; }
-}
+/** The app's own model list, in its order, with what the app says each model does, or undefined when it does not answer. */
+const readAppModels = (provider: ProviderRow) => readProviderModels(appRecordConnection(provider));
 
 /** `changed`: people were asked to take the list again. `answered`: the app gave its list. */
 type AppModelsRead = { answered: boolean; changed: boolean };
@@ -646,11 +751,13 @@ async function catalogHasModels(owner: string, engineName: string) {
 function refreshAppModels(provider: ProviderRow): Promise<AppModelsRead> {
   const previous = appModelReads.get(provider.id);
   const read = (previous ? previous.catch(() => undefined) : Promise.resolve()).then(async () => {
-    const ids = await readAppModels(provider);
-    if (!ids) { answering.delete(provider.id); return { answered: false, changed: false }; }
+    const models = await readAppModels(provider);
+    if (!models) { answering.delete(provider.id); return { answered: false, changed: false }; }
     const cameBack = !answering.has(provider.id);
     answering.add(provider.id);
-    const modelsHash = hash([...ids].sort());
+    const ids = models.map(model => model.id);
+    // A model whose kind the app now states differently is a change too.
+    const modelsHash = listFingerprint(models);
     const now = new Date();
     const people = schema.managedAppProviderPeople;
     const due = { attempts: 0, nextAttemptAt: now, updatedAt: now };
@@ -795,22 +902,25 @@ onCatalogSync((owner, empty, listed) => {
 
 // ── What a person may do ─────────────────────────────────────
 
-/** Pause or resume one of the person's app providers; their engine takes it at once. False when it is not theirs. */
-export function pauseAppProvider(engine: EngineProcess, owner: string, engineName: string, paused: boolean): Promise<boolean> {
-  return ownerTurn(owner, async () => {
+/**
+ * Pause or resume one of the person's app providers; their engine takes it at once. The person's turn comes first and
+ * the engine after it: waiting for a turn that waits for a catalog rebuild must not keep the engine from others.
+ */
+export function pauseAppProvider(owner: string, engineName: string, paused: boolean): Promise<Response> {
+  return ownerTurn(owner, () => enginePool.run(owner, initialEngineConfig, async engine => {
     const rows = await ownerRows(owner);
     const row = rows.filter(wanted).find(candidate => candidate.provider.engineName === engineName);
-    if (!row) return false;
+    if (!row) return Response.json({ error: "Provider not found" }, { status: 404 });
     const [person] = await db.update(schema.managedAppProviderPeople).set({ paused, updatedAt: new Date() })
       .where(and(eq(schema.managedAppProviderPeople.providerId, row.provider.id), eq(schema.managedAppProviderPeople.userId, owner))).returning();
-    const { failed } = await reconcileEngine(engine, rows.map(candidate => candidate === row ? { ...row, person: person! } : candidate), new Set([engineName]));
+    const { failed } = await reconcileEngine(engine, owner, rows.map(candidate => candidate === row ? { ...row, person: person! } : candidate), new Set([engineName]));
     // Another name the engine refused is the queue's to retry (its row is not done); this one is the person's answer.
     if (failed.has(engineName)) { kickAppProviderQueue(); throw failed.get(engineName); }
     await db.update(schema.managedAppProviderPeople).set({ applied: target(row.provider, person!) })
       .where(and(eq(schema.managedAppProviderPeople.providerId, row.provider.id), eq(schema.managedAppProviderPeople.userId, owner),
         sameTime(schema.managedAppProviderPeople.updatedAt, person!.updatedAt)));
-    return true;
-  });
+    return Response.json({ ok: true, name: engineName, disabled: paused });
+  }));
 }
 
 /** Background jobs: the queue every 30 s (retries), the model lists every 5 minutes, and at once until each app answers. */
@@ -818,6 +928,7 @@ export function startAppProviderJobs(reads: StartReads = START_READS) {
   jobsStarted = true;
   startReads = reads;
   kickAppProviderQueue();
+  void fillEveryonesJobs().catch(() => console.log("[pointer] The apps' models for jobs besides chat could not be added; the next sync tries again"));
   void runningProviders().then(providers => { for (const provider of providers) if (!watches.has(provider.id)) watchAppStart(provider, { readNow: true }); })
     .catch(() => console.log("[pointer] App model lists could not be read"));
   const queue = setInterval(kickAppProviderQueue, 30_000);

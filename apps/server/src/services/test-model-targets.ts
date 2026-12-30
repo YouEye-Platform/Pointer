@@ -1,4 +1,5 @@
 import { resolveProviderIconKey } from "./brand-icons";
+import type { ModelKind } from "./model-kind";
 
 export interface TestModelTargetRow {
   providerId: string;
@@ -12,6 +13,9 @@ export interface TestModelTargetRow {
   catalogEntityId?: string | null;
   canonicalModelId: string | null;
   canonicalName: string | null;
+  /** What the model does through this connection; its first is its main job. */
+  kinds?: ModelKind[];
+  voices?: string[];
 }
 
 export interface TestModelProviderTarget {
@@ -22,6 +26,9 @@ export interface TestModelProviderTarget {
   providerAccountNickname: string | null;
   providerIconKey: string;
   rawModelId: string;
+  kinds: ModelKind[];
+  /** Text to speech: the voices the provider lists. */
+  voices?: string[];
 }
 
 export interface TestModelTarget {
@@ -69,6 +76,8 @@ export function buildTestModelTargets(rows: TestModelTargetRow[], preferredOrder
           manifestPath: row.providerManifestPath,
         }),
         rawModelId: row.providerModelId,
+        kinds: row.kinds ?? ["chat"],
+        ...(row.voices?.length ? { voices: row.voices } : {}),
       });
     }
     modelMap.set(id, model);

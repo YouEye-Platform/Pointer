@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   buildModelIndex,
   buildProviderModelLookup,
+  findModel,
   type ModelEntry,
   type ModelIndexInput,
   type ProviderModelLookupRow,
@@ -37,7 +38,12 @@ function providerModel(overrides: Partial<ProviderModelLookupRow> = {}): Provide
 function modelEntry(name: string, modelId: string, providerId: string, kind: ModelEntry["kind"] = "chat"): ModelEntry {
   return {
     displayName: name,
+    requestName: name,
     kind,
+    kinds: [kind],
+    modelKinds: [kind],
+    voice: null,
+    voices: null,
     modelId,
     providerId,
     providerAccountId: null,
@@ -234,5 +240,56 @@ describe("hidden positional model aliases", () => {
     expect(normalizeManualModelAlias("   ")).toBeNull();
     expect(isReservedModelAlias("  Utility ")).toBe(true);
     expect(isReservedModelAlias("My Utility")).toBe(false);
+  });
+});
+
+describe("the model of a route besides chat", () => {
+  const input = (name: string, id: string, kinds: ModelEntry["kinds"]): ModelIndexInput => {
+    const made = indexInput(name, id, "provider-a", kinds[0]);
+    return { ...made, entry: { ...made.entry, kinds, modelKinds: kinds } };
+  };
+  const inputs = [
+    input("Writer", "writer", ["chat"]), input("Granite Embedding", "granite", ["embedding"]), input("My vectors", "bge-m3", ["embedding"]),
+    input("Luna", "luna", ["chat", "decision"]), input("Painter", "painter", ["image"]), input("Second painter", "painter-2", ["image"]),
+  ];
+  const index = buildModelIndex(inputs, inputs);
+  const find = (name: string | undefined, kind: ModelEntry["kind"], allowed = (_: ModelEntry) => true) => findModel(index, name, kind, allowed)?.modelId ?? null;
+
+  test("default, or no name, is the group's first model of that job", () => {
+    for (const name of ["default", " Default ", "", undefined]) expect(find(name, "image")).toBe("painter");
+    expect(find("default", "decision")).toBe("luna");
+    expect(find("default", "chat")).toBe("writer");
+    expect(find("default", "rerank")).toBeNull();
+    expect(find("default", "image", entry => entry.modelId === "painter-2")).toBe("painter-2");
+  });
+
+  test("a model that can answer now goes before one whose connection is gone", () => {
+    const gone = (made: ModelIndexInput) => ({ ...made, entry: { ...made.entry, live: false } });
+    const twice = [gone(input("Vectors", "vectors", ["embedding"])), input("Vectors elsewhere", "vectors", ["embedding"]), gone(input("Painter", "painter", ["image"])), input("Second painter", "painter-2", ["image"]),
+      gone(input("Old voice", "old-voice", ["tts"]))];
+    const mixed = buildModelIndex(twice, twice);
+    const named = (name: string, kind: ModelEntry["kind"]) => findModel(mixed, name, kind, () => true);
+    expect(named("default", "image")?.modelId).toBe("painter-2");
+    expect(named("raw/vectors", "embedding")).toMatchObject({ displayName: "Vectors elsewhere" });
+    // Named by its own name, or without another one, it is given for its error.
+    expect(named("Painter", "image")?.modelId).toBe("painter");
+    expect(named("default", "tts")?.modelId).toBe("old-voice");
+  });
+
+  test("embeddings have no default and are named by the provider's own id", () => {
+    expect(find("default", "embedding")).toBeNull();
+    expect(find("raw/granite", "embedding")).toBe("granite");
+    expect(find("RAW/bge-m3", "embedding")).toBe("bge-m3");
+    // The name on the screens answers as well.
+    expect(find("my vectors", "embedding")).toBe("bge-m3");
+    expect(index.advertisedModels.map(entry => entry.requestName)).toEqual(["Writer", "raw/granite", "raw/bge-m3", "Luna", "Painter", "Second painter"]);
+  });
+
+  test("other jobs answer to the provider's id too, and a model of another job is given for its refusal", () => {
+    expect(find("raw/painter-2", "image")).toBe("painter-2");
+    expect(find("Painter", "decision")).toBe("painter");
+    expect(find("nobody", "image")).toBeNull();
+    // A chat route knows public names only, as before.
+    expect(find("raw/writer", "chat")).toBeNull();
   });
 });

@@ -165,8 +165,9 @@ those tools on the provider's behalf.
 | `POST` | `/v1beta/models/{display-name}:generateContent` | Non-streaming GenerateContent. |
 | `POST` | `/v1beta/models/{display-name}:streamGenerateContent?alt=sse` | Google SSE; each data item is a complete response object. |
 | `POST` | `/v1beta/models/{display-name}:countTokens` | Exact native count or explicitly labeled estimate. |
-| `POST` | `/v1beta/models/{display-name}:embedContent` | Native embedding operation only. |
-| `POST` | `/v1beta/models/{display-name}:batchEmbedContents` | Native batch embedding operation only. |
+
+`embedContent` and `batchEmbedContents` are not served (404); embeddings are at
+`POST /v1/embeddings`.
 
 The model path is decoded exactly once and traversal, malformed escapes,
 control characters, backslashes, empty values, and oversized identities are

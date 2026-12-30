@@ -596,6 +596,23 @@ describe("catalog reconciliation core", () => {
     })).not.toBe(catalogGenerationContentHash(plan));
   });
 
+  test("generation identity does not follow which of several people's equal inventories was read last", () => {
+    const plan = (times: string[], names = ["Space Bunny", "Space Bunny"]) => {
+      const read = ["one", "two"].map((id, index) => ({ ...snapshots[1]!, id: `snap-${id}`, sourceId: `provider:${id}`, fetchedAt: new Date(times[index]!) }));
+      return buildCatalogGenerationPlan({ snapshots: read, observations: read.map((snapshot, index): ReconciliationObservation => ({
+        id: `obs-${index}`, snapshotId: snapshot.id, sourceId: snapshot.sourceId, kind: "provider_model", nativeId: "claude-3.7-sonnet",
+        rawName: names[index]!, organizationHint: null, payload: { ...providerPayload, id: `pm-${index}`, providerId: snapshot.sourceId.slice(9), displayName: names[index]! },
+      })) });
+    };
+    const [earlier, later] = ["2026-07-17T00:00:00.000Z", "2026-07-18T00:00:00.000Z"];
+    const first = plan([later, earlier]);
+    expect(first.entities).toHaveLength(1);
+    expect(catalogGenerationContentHash(plan([earlier, later]))).toBe(catalogGenerationContentHash(first));
+    // Of two names as good as each other, the newer one still counts.
+    expect(plan([later, earlier], ["Space Bunny", "Space Hare"]).entities[0]!.preferredName).toContain("Bunny");
+    expect(plan([earlier, later], ["Space Bunny", "Space Hare"]).entities[0]!.preferredName).toContain("Hare");
+  });
+
   test("garbage collection excludes recent and protected history", () => {
     const now = new Date("2026-07-17T00:00:00Z");
     const old = new Date("2026-05-01T00:00:00Z");

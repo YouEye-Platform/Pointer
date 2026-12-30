@@ -42,12 +42,24 @@ export function isPublicAddress(address: string) {
   return family === 4 ? !blockedIPv4(address) : family === 6 ? !blockedIPv6(address) : false;
 }
 
+/** The IPv4 address a NAT64 network (RFC 6052) wrapped in `64:ff9b::`: on such a network every IPv4-only provider has one. */
+function nat64Address(address: string): string | undefined {
+  const match = /^64:ff9b::(?:(\d+\.\d+\.\d+\.\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/i.exec(address);
+  if (!match) return undefined;
+  if (match[1]) return match[1];
+  const [high, low] = [parseInt(match[2]!, 16), parseInt(match[3]!, 16)];
+  return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+}
+
 /** Local routing is an installation policy, not an additional user role. */
 export function localEndpointPolicyEnabled(): boolean {
   return process.env.POINTER_ALLOW_LOCAL_ENDPOINTS === "true";
 }
 
 export function isAllowedEndpointAddress(address: string, allowLocal = localEndpointPolicyEnabled()): boolean {
+  // Only a public address may come through NAT64: nothing on the owner's network is reached that way.
+  const wrapped = nat64Address(address);
+  if (wrapped) return isAllowedEndpointAddress(wrapped, false);
   if (address === "168.63.129.16" || address.toLowerCase() === "fd00:ec2::254" || address.toLowerCase() === "fd20:ce::254") return false;
   if (isPublicAddress(address)) return true;
   if (!allowLocal) return false;

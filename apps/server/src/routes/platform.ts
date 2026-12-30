@@ -36,8 +36,10 @@ import {
   validateExternalInstallationId,
   validateIdempotencyKey,
 } from "../services/managed-installations";
+import { groupJobModels } from "../services/group-job-models";
 import { liveGroupEntries } from "../services/live-entries";
 import { auditManagementAction } from "../services/management-audit";
+import { MODEL_KINDS } from "../services/model-kind";
 import {
   appProviderView, deleteAppProvider, listAppProviders, putAppProvider, putAppProviderSchema,
 } from "../services/app-providers";
@@ -142,6 +144,8 @@ app.get("/capabilities", async (c) => {
       keyRotation: "prepare-commit-abort",
       // Market apps that serve AI models: /app-providers.
       appProviders: "1",
+      // What a request can ask for; a group's `jobs` say which models it has for each.
+      modelKinds: [...MODEL_KINDS],
     },
     surfaces: {
       listeners: "split-v1",
@@ -192,6 +196,7 @@ app.get("/groups", requirePermission("management.read"), async (c) => {
           .where(inArray(schema.modelGroupEntries.groupId, groupIds))
       : [];
     const live = await liveGroupEntries(ownerUserId, groupIds);
+    const jobs = await groupJobModels(ownerUserId, groupIds, live);
     const linked = groupIds.length
       ? await db
           .select({
@@ -250,6 +255,7 @@ app.get("/groups", requirePermission("management.read"), async (c) => {
               : unavailable.length > 0
                 ? "degraded"
                 : "available",
+          jobs: jobs.get(group.id) ?? [],
         };
       }),
     });

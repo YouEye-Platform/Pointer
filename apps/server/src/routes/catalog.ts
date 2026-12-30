@@ -4,13 +4,15 @@ import { db, schema } from "../db";
 import { authMiddleware, type AuthUser } from "../middleware/auth";
 import { planCompatibilityRedirects } from "../services/catalog-reconciliation-core";
 import { benchmarkDescriptor, benchmarkRegistry } from "../services/benchmark-registry";
-import { ownerAppProviderIcons } from "../services/app-provider-display";
+import { ownerAppProviderLooks } from "../services/app-provider-display";
 import { resolveModelIconKey, resolveProviderIconKey } from "../services/brand-icons";
 import { sourceTtlMs } from "../services/sources/config";
-import { projectCatalogAvailability } from "../services/catalog-availability";
+import { projectCatalogAvailability, servableItem } from "../services/catalog-availability";
+import { ownerServedKinds } from "../services/relay";
 import { catalogSortDirection } from "../services/catalog-sort";
 import { calculateCatalogRankings, compareRecommended } from "../services/catalog-ranking";
-import { isModelKind, resolveModelKind, storedModelKind } from "../services/model-kind";
+import { isModelKind, MODEL_KINDS, resolveModelKinds, storedModelKinds, type ModelKind } from "../services/model-kind";
+import { modelTypes } from "../services/model-types";
 
 const app = new Hono<{ Variables: { user: AuthUser } }>();
 app.use("*", authMiddleware);
@@ -22,6 +24,7 @@ const numberOrNull = (value: string | null | undefined) => {
 };
 
 export async function loadCatalog(userId?: string) {
+  const types = await modelTypes();
   return db.transaction(async (tx) => {
     await tx.execute(sql`set transaction isolation level repeatable read read only`);
     const [active] = await tx.select().from(schema.catalogGenerations).where(eq(schema.catalogGenerations.state, "active")).limit(1);
@@ -90,7 +93,7 @@ export async function loadCatalog(userId?: string) {
     const activeSourceIds = new Set(generationSources.map((source) => source.sourceId));
     const activeBenchmarkDescriptors = benchmarkRegistry
       .filter((descriptor) => activeSourceIds.has(descriptor.id));
-    const rawItemRows = entities.map((entity) => {
+    const rawItemRows = entities.flatMap((entity) => {
       const organization = entity.organizationId ? organizationById.get(entity.organizationId) : null;
       const asset = entity.organizationId ? assetByOrganization.get(entity.organizationId) ?? null : null;
       const providerProjection = projectCatalogAvailability(
@@ -136,9 +139,12 @@ export async function loadCatalog(userId?: string) {
       // What the model makes: its connected routes say (an available one first);
       // a reference-only model falls back to what the reference and its id state.
       const kindRoute = providerRows.find((route) => route.available) ?? providerRows[0];
-      const kind = kindRoute
-        ? storedModelKind(providerModelsById.get(kindRoute.providerModelKey)?.rawMetadata)
-        : resolveModelKind({ id: entity.entityId, outputModalities: referenceOutputById.get(entity.entityId.toLowerCase()) });
+      const kinds = kindRoute
+        ? storedModelKinds(providerModelsById.get(kindRoute.providerModelKey)?.rawMetadata)
+        : resolveModelKinds({ id: entity.entityId, typed: types(entity.entityId), outputModalities: referenceOutputById.get(entity.entityId.toLowerCase()) });
+      // Live voice and music, which no route serves, are not in the list.
+      if (!kinds.length) return [];
+      const [kind, ...alsoKinds] = kinds as [ModelKind, ...ModelKind[]];
       const benchmarkRows = benchmarks.filter((benchmark) => benchmark.entityId === entity.entityId).map((benchmark) => ({
         id: `${benchmark.benchmarkId}:${benchmark.sourceModel}`,
         benchmarkId: benchmark.benchmarkId,
@@ -180,6 +186,7 @@ export async function loadCatalog(userId?: string) {
         }),
         description: entity.description,
         kind,
+        ...(alsoKinds.length ? { alsoKinds } : {}),
         contextWindow: entity.contextWindow,
         maxOutput: entity.maxOutput,
         capabilities: {
@@ -278,6 +285,15 @@ export async function loadCatalog(userId?: string) {
   });
 }
 
+/** Whether a connection of `userId` (by its account) can be used for a job here. */
+async function accountServes(userId: string) {
+  const [serves, accounts] = await Promise.all([ownerServedKinds(userId),
+    db.select({ id: schema.providerAccounts.id, name: schema.providerAccounts.engineProvider }).from(schema.providerAccounts)
+      .where(eq(schema.providerAccounts.userId, userId))]);
+  const jobs = new Map(accounts.map(({ id, name }) => [id, name ? serves(name) : MODEL_KINDS]));
+  return (account: string, job: string) => (jobs.get(account) ?? MODEL_KINDS).includes(job as ModelKind);
+}
+
 export async function loadCatalogDetail(slug: string, userId?: string) {
   const catalog = await loadCatalog(userId);
   if (!catalog) return { catalog: null, item: null };
@@ -301,15 +317,17 @@ export async function loadCatalogDetail(slug: string, userId?: string) {
 app.get("/", async (c) => {
   const catalog = await loadCatalog(c.get("user").id);
   if (!catalog) return c.json({ error: { code: "catalog_unavailable", message: "No active catalog generation" } }, 503);
-  let items = catalog.items;
+  const kind = c.req.query("kind")?.trim();
+  const job = isModelKind(kind) ? kind : undefined;
+  const serves = await accountServes(c.get("user").id);
+  let items = catalog.items.map((item) => servableItem(item, serves, job));
   const search = c.req.query("search")?.trim().toLowerCase();
   const creator = c.req.query("creator")?.trim().toLowerCase();
   const capability = c.req.query("capability")?.trim();
   const provider = c.req.query("provider")?.trim();
   const availability = c.req.query("availability") ?? "all";
   const source = c.req.query("source")?.trim();
-  const kind = c.req.query("kind")?.trim();
-  if (isModelKind(kind)) items = items.filter((item) => item.kind === kind);
+  if (job) items = items.filter((item) => item.kind === job || item.alsoKinds?.includes(job));
   if (search) items = items.filter((item) => item.name.toLowerCase().includes(search)
     || item.id.toLowerCase().includes(search)
     || item.aliases.some((alias) => alias.alias.toLowerCase().includes(search)));
@@ -372,18 +390,19 @@ app.get("/", async (c) => {
   });
 });
 
-/** Keep the strict v1 catalog and group payloads independent of the viewer's app artwork. */
+/** Keep the strict v1 catalog and group payloads independent of the viewer's app artwork and names. */
 app.get("/provider-icons", async (c) => {
-  const icons = await ownerAppProviderIcons(c.get("user").id);
-  return c.json({ icons: Object.fromEntries(icons) }, 200, { "cache-control": "private, no-store" });
+  const { icons, names } = await ownerAppProviderLooks(c.get("user").id);
+  return c.json({ icons: Object.fromEntries(icons), names: Object.fromEntries(names) }, 200, { "cache-control": "private, no-store" });
 });
 
 app.get("/detail", async (c) => {
   const slug = c.req.query("slug")?.trim();
   if (!slug) return c.json({ error: "slug is required" }, 400);
-  const { catalog, item } = await loadCatalogDetail(slug, c.get("user").id);
+  const { catalog, item: found } = await loadCatalogDetail(slug, c.get("user").id);
   if (!catalog) return c.json({ error: { code: "catalog_unavailable", message: "No active catalog generation" } }, 503);
-  if (!item) return c.json({ error: "Model not found" }, 404);
+  if (!found) return c.json({ error: "Model not found" }, 404);
+  const item = servableItem(found, await accountServes(c.get("user").id));
   return c.json({
     contractVersion: catalog.contractVersion,
     snapshotId: catalog.snapshotId,

@@ -120,7 +120,19 @@ deletes every app provider Pointer knows of that is not theirs, a removed app's
 too), so an engine restored from a backup loses one whose app was removed. A
 person whose engine could not be reached is tried again after 30 s, doubling up
 to an hour; a provider their engine refuses waits the same way by itself, and
-their other app providers still go ahead.
+their other app providers still go ahead. The log names a refused provider with
+the engine's status and reason, once per cause and without the app's key or
+header values.
+
+The next person's turn starts as soon as this one's models are saved. The
+catalog rebuild that makes them usable takes seconds and is shared: one runs at
+a time, whoever saves models while it runs shares the next, and one that has not
+started waits for the models being saved and for the pass over the app's people,
+10 s at most (not while the pass itself waits for a turn that Test model began).
+A turn holds no engine slot while it waits: it lets a sync of the same person
+that is under way save its models before it takes their engine, and when one
+starts meanwhile it gives the engine back and syncs after it. A pause waits for
+the person's turn before it takes the engine too.
 
 - **Who gets it** is the app's access in YouEye: everyone for a household app,
   the owner alone for Only me, the members of the chosen groups. A change of
@@ -181,7 +193,7 @@ Gemini requests to Responses and emits Gemini JSON or incremental SSE. It holds
 only active tool arguments while streaming. Gemini token counting uses the
 engine's Messages token estimate and marks it with
 `x-pointer-token-count-source: estimated`. Provider-native Google token counting,
-embeddings and the broader Gemini multimodal matrix remain required acceptance work.
+Google's embedding methods and the broader Gemini multimodal matrix are not served.
 
 Response continuation handles are authenticated for one owner and instance.
 Rotating an instance key retains that scope; another instance cannot reuse a
@@ -223,29 +235,40 @@ provider/operator names and otherwise format recognized family spellings for
 display; upstream selectors and version suffixes remain unchanged. Such fallback
 labels are presentation, not additional model identity/capability evidence.
 
-## Image, speech and video models
+## Models other than chat
 
-Each discovered model has a kind (`chat`, `image`, `speech`, `video` or `tts`),
-kept in its `raw_metadata` with no schema change. The kind comes from a
-transcription or text-to-speech model name (the engine's transcription models,
-`whisper`, `tts`, `kokoro`), else the reference catalog's output modalities (any
-text output is `chat`, so `gpt-5-image` stays a chat model), else the engine's
-image and video model name families, else the provider manifest; anything else
-is `chat`. `/v1/models` and the
-catalog API report it; chat routes, the `default`/`utility` aliases and routing
-rules take chat models only. Speech means transcription. Text-to-speech
-models have their own kind, `tts`: listed and shown, but not served yet, since
-the engine has no `/v1/audio/speech`; every route refuses them.
+Each discovered model has one or more kinds: `chat`, `image`, `speech`
+(transcription), `video`, `tts`, `embedding`, `rerank` and `decision`, kept in
+its `raw_metadata` with no schema change. A type a person chose comes first,
+then what the provider's own list says (OpenRouter's modalities, the
+capabilities LocalAI and Ollama report, LiteLLM's `mode`), then the reference
+catalog's output modalities, then the model's name; anything else is `chat`.
+Pointer reads a provider's list itself for this, since the engine's list leaves
+out what does not chat. Chat routes, the `default`/`utility` aliases and routing
+rules take chat models only.
 
-Pointer relays `POST /v1/images/generations`, `POST /v1/images/edits`,
-`POST /v1/audio/transcriptions`, `POST /v1/videos` and
-`GET /v1/videos/{id}[/content]` to the engine after the same key, group and
-kind checks as chat. The engine sends image and transcription jobs through its
-ChatGPT connection (`openai`) whenever that is on, and through an OpenAI API key
-(`openai-apikey`, at OpenAI's own address `https://api.openai.com/v1`; the engine
-sends that provider's chat there too, whatever address it is given) only when it is off; it also refuses to turn off its default
-provider, which is `openai`, and to delete its last enabled provider. Pointer does not offer the ChatGPT connection, so
-while the owner's OpenAI API key is usable the catalog sync makes the key the
+**The engine serves chat, and videos where it has the provider's API.** Pointer
+answers every other route itself (`services/relay.ts`): it checks the key, the
+group and the kind as for chat, reads the connection from the engine's saved
+configuration (its address, keys and headers), and passes the request on.
+Nothing is written there, and no engine is started for it. An app of the Market
+is asked at its own address. A picture or a video that such an app gives as a
+link to its own web address, where people have to sign in, is fetched from the
+app and put in the answer; a link to the internet stays a link. Several keys of
+one connection are tried in turn
+when one is refused, out of credit or over its limit. Where a provider's form
+differs from OpenAI's, Pointer translates the request and the answer:
+OpenRouter's and xAI's images and videos, TypeSafe's decisions and the
+re-ranking routes of other servers. A connection with a sign-in, or with
+an API that is not OpenAI's, has no such routes: it serves chat only, and such
+a request is answered with
+`400 media_connection_unsupported`.
+
+**OpenAI.** The engine sends chat of an OpenAI API key (`openai-apikey`) to
+`https://api.openai.com/v1`, whatever address it is given. The engine has a ChatGPT
+connection (`openai`) of its own that Pointer does not offer; it is on by default,
+and the engine refuses to turn off its default provider or its last enabled one.
+So while the owner's OpenAI API key is usable the catalog sync makes the key the
 engine's default and turns `openai` off; the engine keeps both across restarts.
 From then on any connection may be the engine's default, so before the
 connection that is the default is deleted or paused Pointer makes another enabled
@@ -255,23 +278,18 @@ Only when it is the last enabled one does Pointer turn `openai` back on as the
 default; the engine first checks that ChatGPT's address is not a
 private one, so where the box's DNS blocks it the request is refused with
 `409` and asks for another provider first. A request to delete the `openai` row
-itself is refused. A request
-cannot name the connection, so Pointer relays an image or transcription job only
-when the key's group offers the model through a usable OpenAI API key, and
-records usage against it; without one the job is refused with
-`400 media_connection_unsupported`. The engine's
-`images.provider` setting for another endpoint exists only in its configuration
-file, not in the management API, so Pointer does not use it and refuses such a
-request with `media_connection_unsupported`. Video jobs go to any connection
-whose provider has `videoApi: "openai"`, with the model named
-`<connection>/<model>`. The engine keeps image and video generation models out
-of discovery; they are added as custom models of a connection.
+itself is refused.
 
-The engine seals each video job id (`video_ocx_…`) to the principal that made
-it. Engines listen on loopback only, so that principal is the same across
-engine restarts and a job can still be read after one. Pointer gives the
-caller its own handle (`video_ptr_…`), signed for one owner and instance like a
-continuation handle, and refuses any other.
+**Videos.** Every provider's jobs have one address. Connections whose engine
+provider has `videoApi: "openai"` go through the engine, which seals each job id
+(`video_ocx_…`) to the principal that made it; engines listen on loopback only,
+so that principal is the same across engine restarts and a job can still be read
+after one. OpenRouter, xAI and servers with OpenAI's video routes are asked directly. A server without
+jobs (LocalAI) answers only when the video is finished: Pointer keeps the job
+in its database, makes an app's videos one after another and says so when a
+restart cut one off. The caller always gets Pointer's own handle
+(`video_ptr_…`), signed for one owner and instance like a continuation handle,
+and Pointer refuses any other.
 
 ## Product controls
 
@@ -319,15 +337,16 @@ helper can consume the selected account's allowance. Native client injection and
 self-update remain disabled.
 
 Catalog refresh includes public benchmark feeds and retains previous evidence on
-failure. The Models screen offers explicit refresh and source health. With full
-background maintenance disabled, `POINTER_CATALOG_JOBS_ENABLED=true` enables only
+failure. The Models screen offers explicit refresh and source health. YouEye runs all
+background maintenance (`POINTER_BACKGROUND_JOBS_ENABLED=true`); without it,
+`POINTER_CATALOG_JOBS_ENABLED=true` enables only
 catalog refresh with the existing source interval and retry backoff; it does not
 invoke Pointer's former provider authentication/discovery handlers.
 
 ## Packaging and updates
 
-The dependency is pinned to published OpenCodex 2.100.35 (registry git head
-`c07e59a229034263f0c8bbdf76b3b303c4020761`). No upstream source files are patched.
+The dependency is pinned to published OpenCodex 2.100.38 (registry git head
+`d6ebcceb3c4a44aed65792dfca27876147aecfdf`). No upstream source files are patched.
 Both build paths must retain the engine package, its worker entrypoint and all
 upstream runtime assets. The headless artifact carries Bun 1.5.0.
 
@@ -357,9 +376,16 @@ State written by 2.100.19 is read the same way by 2.100.17, state written by
 2.100.21, state written by 2.100.25 the same way by 2.100.22, state written
 by 2.100.28 the same way by 2.100.25 and by 2.100.22, state written by
 2.100.29 the same way by 2.100.28 and by 2.100.22, state written by
-2.100.30 the same way by 2.100.29, by 2.100.28 and by 2.100.22, and state
-written by 2.100.35 the same way by 2.100.30 and by 2.100.22, a signed-in
-account and the usage totals included.
+2.100.30 the same way by 2.100.29, by 2.100.28 and by 2.100.22, state written
+by 2.100.35 the same way by 2.100.30 and by 2.100.22, and state written by
+2.100.38 the same way by 2.100.35, by 2.100.30 and by 2.100.22, a signed-in
+account and the usage totals included. The one exception for 2.100.38 is
+continuing a saved answer (`previous_response_id`): once the saved answers take
+more than 1 MiB, it adds new ones to a second file,
+`responses-state.json.delta.jsonl`, and folds that into `responses-state.json`
+only now and then. An older engine does not read the second file, so after going
+back it answers `previous_response_not_found` for the answers that were only
+there. Older answers continue, and so do new ones.
 
 2.100.17 keeps every management route and the configuration Pointer writes;
 its new settings are optional (more compaction instructions, denied models, a
@@ -439,8 +465,14 @@ signals; for Pointer's requests that is the private `session_id` Pointer sends,
 a hash that names no person or key. It stays the same across a conversation's
 turns when the calling app names its conversation in a header
 (`x-opencode-session`, `session_id`, `session-id`, `thread-id`,
-`x-claude-code-session-id` or `x-session-id`); without one, Pointer's
-`session_id` is per request, and so is the header. Embeddings and requests to
+`x-claude-code-session-id` or `x-session-id`), or else in the body: the
+`prompt_cache_key` of a Chat Completions or Responses request, or the
+`metadata.user_id` of a Messages request (Claude Code's session, without its
+token of each turn). An app that uses one key, or one user id, for all of a
+person's chats gives those one session; another person or app never shares it.
+When neither names one, Pointer sends no `session_id`, and
+the engine gives the request a session of its own, which everything it sends for
+that turn shares (OpenCode Go's `x-opencode-session` too). Embeddings and requests to
 other providers do not carry it; a Test model run sends a fresh id per test.
 The rest changes Remote Link (a new overrides route Pointer does not forward,
 and passive model and config reads for a linked child), Windows lock and npm
@@ -551,6 +583,46 @@ refresh of model lists stays off with `catalogAutoRefresh`, and compressing the
 usage log is a setting Pointer leaves off. The rest changes the ChatGPT and
 Claude account pools, the command line, Remote Link, Windows, and adapters
 Pointer does not offer.
+
+From 2.100.35 to 2.100.38 no worker export, dependency or offered provider id
+changed. The three new providers (Telnyx, OpenLux and AIgrow) are not on
+Pointer's list and stay hidden. For the providers Pointer offers:
+
+- A connection to a provider that was idle for 30 seconds is no longer used
+  again, so a request does not fail on one the network had already dropped.
+- On Anthropic's own protocol, a developer message between a tool call and its
+  result no longer loses the result.
+- A Gemini tool whose input schema uses the same part several times (`$ref`)
+  keeps that part's type.
+- Chat Completions requests to OpenAI's API ask for at least 16 output tokens, as
+  Messages requests already did.
+- OpenRouter also gets `prompt_cache_key`, so repeated prompts can cost less. For
+  Chat Completions and Responses it is Pointer's own scoped value; for Messages
+  the engine derives a hash from the caller's user id or from the model, system
+  prompt and tools.
+- When a conversation carries an earlier web search and thinking after it, newer
+  Claude models at Anthropic's own API are asked to leave out a thinking block
+  that no longer matches, instead of refusing the request.
+- A provider error with the code `usage_limit_reached` counts as a rate limit.
+
+The rest does not reach Pointer:
+
+- The shared budget for request bodies being received
+  (`maxConcurrentInboundBodyBytes`) went from 512 MiB to 1 GiB. It counts only
+  compressed bodies, or all of them when a single body may be over 256 MiB.
+  Pointer sends the engine no compressed bodies and leaves both settings alone.
+- A usage row stores a price only when `modelPriceReferences` is set, which
+  Pointer does not do.
+- The stricter GitHub Copilot address check, the new retry and wait rules for
+  Claude accounts, and the clearer failure of a group that skips an account pool
+  belong to sign-ins Pointer does not offer.
+- Moving a renamed model at a start now also covers API key budgets, which
+  Pointer does not have.
+- The other new settings are optional. The management routes Pointer forwards
+  take the same requests; some rows gain optional fields.
+
+`usage-totals-cache.json` is new in the state directory. The engine builds it from
+the usage log, and older engines ignore it.
 
 Changes adopted with 2.100.12:
 

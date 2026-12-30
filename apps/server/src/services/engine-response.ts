@@ -1,11 +1,14 @@
 import type { ContinuationScope } from "./engine-continuation";
 import { safeEngineEventType, type EngineFailureReceipt } from "./engine-failure-receipt";
 import {buildInfo} from "./build-info";
+import { saysKeyRefused } from "./key-answer";
 
 type ObjectValue = Record<string, unknown>;
 const object = (value: unknown): value is ObjectValue => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 export type EngineUsage = { input: number; output: number; cached: number | null; reasoning: number | null;
-  cacheRead: number | null; cacheCreation: number | null; complete: boolean; cancelled: boolean; failed: boolean; errorCode: string | null; receipt?: EngineFailureReceipt };
+  cacheRead: number | null; cacheCreation: number | null; complete: boolean; cancelled: boolean; failed: boolean; errorCode: string | null;
+  /** The provider refused the connection's key and only its words say so. */
+  keyRefused?: true; receipt?: EngineFailureReceipt };
 
 // Codes are retained without provider messages, prompts or arbitrary payloads.
 const diagnosticCodes = new Set(['context_length_exceeded', 'max_tokens', 'invalid_request_error',
@@ -71,6 +74,7 @@ export async function projectEngineResponse(response: Response, scope: Continuat
       const detail = object(value.incomplete_details) ? value.incomplete_details : {};
       for (const code of [error.code, error.type, detail.reason])
         if (typeof code === 'string' && diagnosticCodes.has(code)) { usage.errorCode = code; break; }
+      if (saysKeyRefused(error.message)) usage.keyRefused = true;
     }
   };
   const headers = new Headers();

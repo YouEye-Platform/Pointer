@@ -22,6 +22,12 @@ export interface ExtendedMetrics {
   upstreamErrorCode?: string | null;
   errorMessage?: string;
   outcome?: UsageOutcome;
+  /** How much of the kind's unit was used (services/usage-amount.ts). */
+  quantity?: number;
+  /** The request failed, but not by the provider's own refusal: it may have done the work. */
+  mayHaveCost?: boolean;
+  /** What the provider itself says it cost, in dollars. */
+  providerCost?: number;
 }
 
 export interface PriceSnapshot {

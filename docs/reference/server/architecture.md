@@ -65,7 +65,9 @@ edits and explicit reassignment affect live routing.
 5. The public request is parsed into Gateway IR V1, validated, rendered directly to the provider's native format, and refined as a provider request.
 6. For a validated `stream: true` request, Pointer disables Bun's idle timeout only for that request while retaining the listener's 60-second default for non-streaming traffic.
 7. Pointer server decrypts the current user's provider credential, issues exactly one upstream request, normalizes failures, and renders JSON or SSE into the original client format.
-8. Usage is persisted with user, instance, API key, provider, routed model, stable catalog entity, token counts, prices, latency, TTFB, generation duration, throughput, outcome, and sanitized error fields.
+8. Usage is persisted with user, instance, API key, provider, routed model, stable catalog entity, token counts, prices, latency, TTFB, generation duration, throughput, outcome, and sanitized error fields. It also has the type of model asked (`kind`) and an amount in that type's `unit` (`services/usage-amount.ts`): `pictures` for images, `seconds` for video and transcription, `characters` for text to speech, `searches` for re-ranking; chat, embeddings and decisions have their token counts (`unit` `tokens`, no `quantity`). An amount nobody gave is null, and rows from before `kind` read as chat.
+
+   A cost is what the provider itself says (OpenRouter's `usage.cost`, `price_source` `provider`; for a video it comes with the finished job), else the price of the counted tokens. An answer that counts no tokens, or a request that was cut off, has an unknown cost, never $0, and so has one that failed after the provider took it; only a request the provider itself refused cost nothing. A video counts the seconds asked for until its provider says how long it is, and none when it fails.
 
 Credential lookup is intentionally after model/capability resolution. Provider authentication failures remain provider errors and never invalidate the Pointer JWT or `ptr_` key.
 

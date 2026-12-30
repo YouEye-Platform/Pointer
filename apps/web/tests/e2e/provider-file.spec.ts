@@ -104,7 +104,9 @@ test("Add from a file shows what a file adds, names a refused field by its path,
   await page.screenshot({ path: "test-results/pointer-provider-file-desktop.png", fullPage: true });
   await dialog.getByRole("button", { name: "Add 1 provider" }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByRole("status").filter({ hasText: "1 provider added from the file." })).toBeVisible();
+  // One provider: its own page says what it brought.
+  await expect(page).toHaveURL(/\/providers\/custom-litellm$/);
+  await expect(page.getByRole("status").filter({ hasText: "is connected" })).toBeVisible();
   expect(api.posted.map(row => row.name)).toEqual(["custom-litellm"]);
   expect(api.posted[0]!.provider).toMatchObject({ adapter: "openai-chat", baseUrl: "http://litellm:4000/v1", apiKey: "sk-fixture-file-key", models: ["gpt-mini", "claude-haiku"], liveModels: false });
   expect(api.syncs()).toBe(1);

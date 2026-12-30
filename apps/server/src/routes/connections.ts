@@ -13,6 +13,7 @@ import { customEndpoint, offered } from "@pointer/contracts/offered-providers";
 import {
   APP_PROVIDER_PREFIX, formatProviderFile, fromEngineProvider, parseProviderFile, toEngineProvider, type EngineProviderRow,
 } from "@pointer/contracts/provider-file";
+import { keyStates, saveKeyState } from "../services/key-state";
 import { pauseAppProvider } from "../services/app-providers";
 import { ownerAppProviders } from "../services/app-provider-display";
 
@@ -143,6 +144,13 @@ app.all("/*", async c => {
   if (appName && method === "POST" && operation === "/api/providers")
     return c.json({ error: APP_PROTECTED, code: "managed_resource_protected" }, 409);
   try {
+    if (appPause && (await ownerAppProviders(owner)).has(appName)) {
+      const response = await pauseAppProvider(owner, appName, submitted!.disabled as boolean).catch(error => {
+        if (error instanceof MediaDefaultError) return Response.json({ error: error.message }, { status: 409 });
+        throw error;
+      });
+      return new Response(response.body, { status: response.status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+    }
     const response = await enginePool.run(owner, initialEngineConfig, async engine => {
       // Pointer offers only the providers on its list (@pointer/contracts/offered-providers), here as well as on screen.
       const offer = await engineOffer(engine);
@@ -150,14 +158,6 @@ app.all("/*", async c => {
       if (refusal) return Response.json({ error: refusal }, { status: 403 });
       if (appName) {
         const mine = (await ownerAppProviders(owner)).has(appName);
-        if (mine && appPause) {
-          try { await pauseAppProvider(engine, owner, appName, submitted!.disabled as boolean); }
-          catch (error) {
-            if (error instanceof MediaDefaultError) return Response.json({ error: error.message }, { status: 409 });
-            throw error;
-          }
-          return Response.json({ ok: true, name: appName, disabled: submitted!.disabled });
-        }
         if (mine) return Response.json({ error: APP_PROTECTED, code: "managed_resource_protected" }, { status: 409 });
       }
       // The engine refuses to turn off its default or delete it with no enabled replacement; once an OpenAI API key
@@ -209,14 +209,19 @@ app.all("/*", async c => {
         const list = offeredList(operation, value, offer, usable);
         // The person's app providers carry their app: its name, icon, whether it runs and whether they paused it.
         if (operation === "/api/providers" && Array.isArray(list)) {
-          const apps = await ownerAppProviders(owner);
+          const [apps, keys] = await Promise.all([ownerAppProviders(owner), keyStates(owner)]);
           return Response.json(list.map(row => {
-            const app = apps.get((row as EngineProvider).name);
-            return app ? { ...(row as object), app } : row;
+            const { name } = row as EngineProvider;
+            const app = apps.get(name), keyState = keys.get(name);
+            return app ? { ...(row as object), app } : keyState ? { ...(row as object), keyState } : row;
           }));
         }
         return Response.json(list);
       }
+      // With another key nothing is known about it yet.
+      const changed = method === "POST" && operation === "/api/providers" || method !== "GET" && operation.startsWith("/api/providers/keys");
+      const keyOf = changed && response.ok ? submitted?.name ?? url.searchParams.get("name") : undefined;
+      if (typeof keyOf === "string") await saveKeyState(owner, keyOf.trim(), null);
       if (response.ok && operation === "/api/oauth/login" && typeof submitted?.provider === "string")
         enginePool.hold(owner, `oauth:${submitted.provider}`);
       if (response.ok && operation === "/api/oauth/login/cancel" && typeof submitted?.provider === "string")

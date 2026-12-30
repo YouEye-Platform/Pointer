@@ -24,6 +24,8 @@ check("authenticated connection, catalog, group and instance route through OpenC
   upstream = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname === "/v1/models")
       return Response.json({ data: advertisedModels ? advertisedModels.map(id => ({ id, name: id })) : [{ id: availableModel, name: "Fixture model" }] });
+    // The other lists Pointer asks a server on the owner's network for.
+    if (request.method === "GET") return new Response(null, { status: 404 });
     const body = await request.json() as any;
     expect(request.headers.get("authorization")).toBe("Bearer fixture-provider-token");
     expect(advertisedModels ? advertisedModels.includes(body.model) : body.model === "fixture-model-1").toBe(true);

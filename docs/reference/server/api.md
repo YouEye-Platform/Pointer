@@ -169,7 +169,7 @@ chat entries (image, speech, video and text-to-speech entries are skipped) route
 `medium`/`sonnet`/`secondary`, and `small`/`haiku`/`utility`. Reserved role names are rejected as
 manual aliases with `reserved_model_alias`.
 
-Each entry carries its model's `kind` (`chat`, `image`, `speech`, `video` or `tts`). Routing rules
+Each entry carries its model's `kind` (`chat`, `image`, `speech`, `video`, `tts`, `embedding`, `rerank` or `decision`). Routing rules
 (`PUT /:id/routing`) take chat entries only; a rule with another kind is refused with `400`.
 
 Group detail returns canonical human-readable model identity, exact selected provider identity,
@@ -187,19 +187,34 @@ credential for the same provider.
 
 | Method | Path | Body / notes |
 |---|---|---|
-| GET | `/targets` | Canonical models grouped with the active providers and exact raw model IDs the current user can test. Returns metadata only, never credentials. |
-| POST | `/` | `{ providerId, modelId, prompt, stream?, maxTokens? }` — directly test one listed provider target and record usage with `source='test'`. Streamed responses preserve provider reasoning in `delta.reasoning_content`, final content, finish reason, final usage and `[DONE]`. |
+| GET | `/targets` | Canonical models grouped with the active providers and exact raw model IDs the current user can test, with the `kinds` each connection serves now and, for text to speech, its `voices`. Returns metadata only, never credentials. |
+| POST | `/` | `{ providerId, providerAccountId, modelId, prompt, stream?, maxTokens? }` — a chat. Streamed responses preserve provider reasoning in `delta.reasoning_content`, final content, finish reason, final usage and `[DONE]`. |
+| POST | `/` with `kind` | The same route plus one question: `image` and `video` `{prompt}`, `tts` `{text, voice?}`, `embedding` and `rerank` `{query, texts}` (2 to 20 texts), `decision` `{text, question}`. |
+| POST | `/` as multipart | Speech to text: the route's fields and `file`. |
+| GET | `/answers/{id}` | An answer that takes longer than a minute: every question but a chat then answers 202 `{later: id}`, and this address gives the answer or 202 again. So a slow computer is waited for whatever time limit a proxy has. Its owner's only; the work ends when the page goes away or stops asking for a minute. |
+| GET | `/videos/{id}`, `/videos/{id}/content` | A video that a test started: `{id, status, progress?, error?}` with `waiting`, `working`, `completed` or `failed`, and its file. Its owner's only, and kept in memory for one hour after the last question or until the file was read. |
+
+Answers by kind: `{pictures}` (base64), the sound itself, `{text}`, `{results: [{index, score}], dimensions?}` with
+the best match first, `{probability}` or `{refused: true}`, and for a video its state. A provider's refusal is 502
+`{error, upstreamStatus}` without the provider's own text. Every test runs through a temporary instance and key that
+no list shows, so it takes the same path as an app's request; usage is recorded with `source='test'`.
 
 ## Proxy — `/v1` and `/v1beta` (ptr_ key)
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/models` | Display names + `kind`, `context_window`, `max_output`, `pricing`, `capabilities`. Filtered by the key's allowlist. |
+| GET | `/models` | The names requests send + `kind`, `also_kinds` (further jobs the group uses the model for), `context_window`, `max_output`, `pricing`, `capabilities`. Filtered by the key's allowlist. |
+| GET | `/model/info` | The same models as LiteLLM's proxy lists them: `{data: [{model_name, litellm_params, model_info: {mode, …}}]}`, `mode` being `chat`, `embedding`, `rerank`, `image_generation`, `audio_transcription`, `audio_speech`, `video_generation` or `decisions`. Also at `/model/info` without `/v1`. |
 | POST | `/chat/completions` | OpenAI Chat Completions. `stream: true` for SSE. |
-| POST | `/images/generations`, `/images/edits` | OpenAI images, JSON only, at most 64 MiB. An `image` model. |
+| POST | `/images/generations`, `/images/edits` | OpenAI images, at most 64 MiB; an edit as JSON or multipart. An `image` model. |
 | POST | `/audio/transcriptions` | OpenAI transcription, multipart with `file` (at most 25 MB) and `model`, body at most 32 MiB. A `speech` model. |
-| POST | `/videos` | OpenAI video job, JSON or multipart, at most 64 MiB. A `video` model. Returns the job with a `video_ptr_…` id. |
-| GET | `/videos/{id}`, `/videos/{id}/content` | The job, or its file (`?variant=video\|thumbnail\|spritesheet`), for an id this key's instance was given. |
+| POST | `/audio/speech` | OpenAI speech, JSON with `input` and an optional `voice`, at most 2 MiB; answers the sound. A `tts` model. |
+| GET | `/audio/voices?model=` | `{voices: [{id, name}]}` of a `tts` model. `default` is first and always works: the voice chosen in the group, else the model's first. |
+| POST | `/embeddings` | OpenAI embeddings, at most 32 MiB. An `embedding` model, always named. |
+| POST | `/rerank` | `{query, documents, top_n?, return_documents?}`, at most 32 MiB; answers `{results: [{index, relevance_score, …}]}`. A `rerank` model. |
+| POST | `/decisions`, `/systemone` | A closed question about a text, in OpenAI's or TypeSafe's form, at most 64 MiB. A `decision` model. |
+| POST | `/videos` | A video job in OpenAI's or OpenRouter's form, JSON or multipart, at most 64 MiB. A `video` model. Returns the job with a `video_ptr_…` id. |
+| GET | `/videos/{id}`, `/videos/{id}/content` | The job, or its file (`?variant=video\|thumbnail\|spritesheet` where the provider has them), for an id this key's instance was given. |
 | POST | `/messages` | Anthropic Messages. Send `anthropic-version: 2023-06-01`. |
 | POST | `/responses` | OpenAI Responses. |
 | GET | `/v1beta/models` | Google model resources using Pointer display names and route-supported methods. |
@@ -209,8 +224,8 @@ credential for the same provider.
 | POST | `/v1beta/models/{model}:countTokens` | Estimate, labeled by `x-pointer-token-count-source: estimated`. |
 
 The pinned OpenCodex engine advertises these three generation/count methods.
-`embedContent` and `batchEmbedContents` return `404 NOT_FOUND`; this runtime
-does not provide native embeddings or exact native token counts. Inputs that
+`embedContent` and `batchEmbedContents` return `404 NOT_FOUND`: embeddings are
+at `/v1/embeddings` only, and token counts are estimates. Inputs that
 cannot be represented by the engine return `400 INVALID_ARGUMENT`. Support for
 text, streaming and function calls does not imply full Google multimodal support.
 See [OpenCodex engine](../../opencodex-engine.md) for the runtime boundary.
@@ -219,19 +234,23 @@ The `model` field normally uses a **display name** from `GET /v1/models` (case-i
 trimmed). The hidden group role aliases documented above are also valid even though discovery never
 lists them. Unknown model → 404. No configured provider key for the resolved provider → 401.
 
-Each route takes models of its own kind. A chat route given an image, speech or video model, or a
-media route given a model of another kind, answers `400 model_kind_mismatch` naming the route that
-serves it, for example `Painter makes images; use /v1/images/generations`. A text-to-speech (`tts`)
-model is listed but no route serves it yet (the engine has no `/v1/audio/speech`); every route
-refuses it with `400 model_kind_mismatch`. A media model's
-`/v1beta` resource lists no generation methods. A routing rule's name is refused on the media
-routes. Image and transcription jobs go through the ChatGPT sign-in: the engine picks the connection
-itself and uses an OpenAI API key only while the ChatGPT connection is off, which it never is on
-an ordinary instance. The model must come from the connection the engine will use; otherwise the
-answer is `400 media_connection_unsupported`, naming that connection. A caller's `user` field is scoped to the instance before it reaches the provider. Video jobs need a connection whose provider has `videoApi:
-"openai"`. A body over the route's limit answers `413 request_too_large`; an unknown or foreign
-video id answers `404 video_not_found`. Media requests are recorded in usage like chat, with the
-token counts the provider reports.
+Each route takes models of its own kind. A route given a model of another kind answers
+`400 model_kind_mismatch` naming the route that serves it, for example
+`Painter makes images; use /v1/images/generations`. A model with several jobs is taken by each route
+the group lists it for. On the routes other than chat, `default` or no `model` means the first model of the
+group's list for that job. Embeddings have no default (`400 model_required`), because vectors of one model cannot be
+compared with another's; an embedding model is named by the provider's own id, which an alias does not change. A routing rule's name and a
+model's `/v1beta` methods are for chat only.
+
+Everything but chat, and videos at providers the engine makes them with, goes from Pointer straight to
+the connection of the group's entry, with its own address, keys and headers (see
+[OpenCodex engine](../../opencodex-engine.md#models-other-than-chat)). A connection that has no such API,
+for example a sign-in, answers `400 media_connection_unsupported`. A caller's `user` field is scoped to
+the instance before it reaches the provider. A body over the route's limit answers
+`413 request_too_large`; an unknown or foreign video id answers `404 video_not_found`, a video that is
+not finished `404 video_not_ready`. A server without video jobs of its own gets one request at a time per
+app; an app with four videos waiting is answered `429 too_many_videos`. Every request is recorded in
+usage with its kind and what it used: tokens, pictures, seconds, characters or searches.
 
 All four formats use the same typed V1 intermediate representation. Pointer parses the public
 request, replaces the display model with the exact provider raw ID, validates requested model
@@ -312,7 +331,7 @@ and percentile. Clients may choose any descriptor-specific sort without hardcodi
 
 The list defaults at the API level to `availability=all`; clients may request
 `availability=available` or diagnostic `availability=unavailable`. Search, creator, capability,
-provider, source, sort, order, page, and page-size filters remain available, and `kind=chat|image|speech|video|tts`
+provider, source, sort, order, page, and page-size filters remain available, and `kind=chat|image|speech|video|tts|embedding|rerank|decision`
 selects models by what they make. Every item carries its `kind`. Every provider route
 returns `providerModelKey`, provider identity, exact raw model ID, pricing/capabilities/limits, and
 `available`. Availability means the authenticated user owns a connection for that provider.

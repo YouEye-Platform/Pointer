@@ -31,7 +31,7 @@ export type EmbedSection = {
 export const EMBED_SECTIONS: readonly EmbedSection[] = [
   { id: "models", path: "/models", label: "Models", icon: "box", order: 10 },
   { id: "providers", path: "/providers", label: "Providers", icon: "plug", order: 20, also: ["/connections"] },
-  { id: "instances", path: "/instances", label: "Instances and keys", icon: "key", order: 30, also: ["/keys"] },
+  { id: "instances", path: "/instances", label: "Apps and keys", icon: "key", order: 30, also: ["/keys"] },
   { id: "groups", path: "/groups", label: "Model groups", icon: "layers", order: 40 },
   { id: "routing", path: "/routing", label: "Search and vision", icon: "eye", order: 50 },
   { id: "dashboard", path: "/dashboard", label: "Overview", icon: "chart", order: 60 },

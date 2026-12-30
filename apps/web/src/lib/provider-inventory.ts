@@ -1,6 +1,6 @@
 import { keyConnectionReady, offered, signInConnection } from "@pointer/contracts/offered-providers";
 import { api } from "./api";
-import { accountConnection } from "./provider-state";
+import { accountConnection, keyConnection, type KeyState } from "./provider-state";
 
 export type Preset = { id: string; label: string; adapter: string; baseUrl: string; auth: string;
   oauthProvider?: string; keyOptional?: boolean; dashboardUrl?: string; provider?: Record<string, unknown>;
@@ -12,6 +12,8 @@ export type Preset = { id: string; label: string; adapter: string; baseUrl: stri
 export type AppOfProvider = { name: string; icon?: string | null; state: "running" | "stopped"; paused: boolean };
 type Provider = { name: string; adapter: string; baseUrl: string; hasApiKey: boolean; hasHeaders?: boolean; authMode?: string; disabled: boolean;
   connection?: { setup: boolean; label: string };
+  /** What the provider last said about the key, until an answer succeeds: it refused it, or its credit is used up. */
+  keyState?: KeyState;
   /** An endpoint the owner added and named (Custom, or from a provider file): it can be saved as a file. */
   custom?: boolean; app?: AppOfProvider };
 type Model = { provider: string; id: string; namespaced: string; displayName?: string; displayNameSource?: string };
@@ -88,8 +90,7 @@ export async function inventory(): Promise<Inventory> {
         provider.connection = accountConnection(result.accounts ?? []);
       } catch { provider.connection = { setup: true, label: "Connection status unavailable" }; }
     } else {
-      const setup = keyConnectionReady({ ...provider, preset, custom: custom.has(provider.name) });
-      provider.connection = { setup, label: setup ? "Connected" : "Key required" };
+      provider.connection = keyConnection(keyConnectionReady({ ...provider, preset, custom: custom.has(provider.name) }), provider);
     }
     if (provider.disabled) provider.connection = { ...provider.connection, label: "Disabled" };
   }));

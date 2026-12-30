@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { readSavedConnections, type SavedConnection } from "./connections";
 import { EngineProcess, type EngineConfig } from "./process";
 
 export class EngineCapacityError extends Error {
@@ -97,6 +98,11 @@ export class EnginePool {
       }
       throw error;
     }
+  }
+
+  /** An owner's saved connections, read without starting their engine or taking one of the places. */
+  connections(owner: string): Promise<Map<string, SavedConnection>> {
+    return readSavedConnections(this.root, owner);
   }
 
   private async retire(key: string, slot: Slot) {

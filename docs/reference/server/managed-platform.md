@@ -111,6 +111,25 @@ yet. A deleted record stays as a tombstone, so an engine restored from a backup
 loses the provider at its next start. `/capabilities` lists
 `protocols.appProviders: "1"`; an older Pointer has none.
 
+## What a group does
+
+`/capabilities` lists the kinds of models requests can ask for in
+`protocols.modelKinds`. Each group of `GET /groups`, and the `selectedGroup` of an
+installation, has `jobs`: per kind the group's models for it, in the group's
+order, so the first is the one an app gets.
+
+```json
+"jobs": [{ "kind": "image", "models": [{ "model": "House painter", "name": "House painter", "provider": "OpenRouter" }] }]
+```
+
+`model` is exactly what a request sends; for an embedding model that is the
+provider's own id, while `name` is the one for a screen. Only models that can
+answer now are listed, and a kind without one is left out. A text-to-speech
+model always takes the voice `default`. `GET /groups?owner=actor` lists the groups of
+the person who asks; what a connected app gets is in its installation. An older
+Pointer sends neither field and serves chat; a reader leaves out a kind it does
+not know.
+
 ## Errors and compatibility
 
 Platform errors have one stable envelope containing HTTP `status`, machine

@@ -10,7 +10,7 @@ import {
   type SourceSnapshot,
 } from "./types";
 
-const OPENROUTER_URL = "https://openrouter.ai/api/v1/models";
+const OPENROUTER_URL = "https://openrouter.ai/api/v1/models?output_modalities=all";
 const OPENROUTER_LICENSE = "Public API; model metadata and pricing redistributed with source attribution";
 
 const modelSchema = z.looseObject({
@@ -73,12 +73,8 @@ export class OpenRouterAdapter implements SourceAdapter<NormalizedReferenceModel
       fetchedAt,
     };
 
+    // Models of every kind: what each does is read from its output modalities (services/model-kind.ts).
     const records = models
-      .filter((model) => {
-        const input = model.architecture?.input_modalities ?? ["text"];
-        const output = model.architecture?.output_modalities ?? ["text"];
-        return input.includes("text") && output.includes("text");
-      })
       .map((model): NormalizedReferenceModel => ({
         id: model.id,
         canonicalSlug: model.canonical_slug ?? null,
@@ -99,7 +95,6 @@ export class OpenRouterAdapter implements SourceAdapter<NormalizedReferenceModel
         provenance,
       }));
 
-    if (records.length === 0) throw new SourceFetchError("OpenRouter returned no text models", "empty");
     return { sourceId: this.id, records, provenance };
   }
 }

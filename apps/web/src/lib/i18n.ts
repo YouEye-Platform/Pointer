@@ -1,6 +1,6 @@
 'use client';
 import {useCallback, useSyncExternalStore} from 'react';
-import {getInterfaceLocale, subscribeInterfaceLocale} from './host-runtime';
+import {getHostRuntime, getInterfaceLocale, subscribeInterfaceLocale} from './host-runtime';
 import type {InterfaceLocale} from './locale';
 import en from '../messages/en.json';
 import ru from '../messages/ru.json';
@@ -47,12 +47,18 @@ function formatMessage(locale: InterfaceLocale, message: string, values?: Values
   return result + substitute(locale, message.slice(from), values);
 }
 
+/** Inside YouEye the service is YouEye AI, as everywhere else in Settings; on its own it is Pointer. German joins the
+ *  name to a word with a hyphen. */
+function ownName(text: string) {
+  return getHostRuntime() ? text.replace(/\bPointer-(?=\p{L})/gu, "YouEye-AI-").replace(/\bPointer\b/g, "YouEye AI") : text;
+}
+
 /** Plain-text messages: React escapes interpolated values. Never use as HTML.
  *  A count that chooses a plural form is passed as a number, not as formatted text. */
 export function translatePointer(locale: InterfaceLocale, text: string, values?: Values) {
   const message = Object.hasOwn(catalogues[locale], text) ? catalogues[locale][text]
     : Object.hasOwn(catalogues.en, text) ? catalogues.en[text] : text;
-  return formatMessage(locale, message, values);
+  return formatMessage(locale, ownName(message), values);
 }
 export function usePointerTranslations() {
   const locale = useSyncExternalStore(subscribeInterfaceLocale, getInterfaceLocale, () => 'en' as const);

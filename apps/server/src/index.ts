@@ -19,13 +19,24 @@ import { createBunFetchHandler } from "./http-runtime";
 import { sourceRefreshDelayMs } from "./services/source-refresh-schedule";
 import { warmPlatformKeys } from "./middleware/auth";
 import { startAppProviderJobs } from "./services/app-providers";
+import { syncEngineCatalog } from "./services/engine-catalog";
+import { refreshModelTypes } from "./services/model-types";
+import { removeInterruptedTests } from "./services/model-tests";
+import { startProviderListJobs } from "./services/provider-lists";
+import { reworkStoredKinds } from "./services/stored-kinds";
+import { failInterruptedVideoJobs } from "./services/video-jobs";
 
 async function startup() {
   warmPlatformKeys();
   await registry.initialize();
   await ensureManagedIntegration();
+  // What each stored model does, by this release's rules: in the database, before the first request.
+  await reworkStoredKinds().catch(() => console.error("[pointer] The kinds of the stored models could not be worked out"));
+  await failInterruptedVideoJobs().catch(() => console.error("[pointer] The videos an earlier process was making could not be marked"));
+  await removeInterruptedTests().catch(() => console.error("[pointer] Model tests an earlier process left could not be removed"));
   // App providers are the platform's records: their queue and their apps' model lists run whenever it can send them.
   if (config.mode === "managed") startAppProviderJobs();
+  if (config.mode === "managed" || config.backgroundJobsEnabled) startProviderListJobs((owner, changed) => syncEngineCatalog(owner, false, undefined, undefined, changed));
 
   const refreshSources = async (maxAgeMs: number): Promise<boolean> => {
     try {
@@ -40,6 +51,8 @@ async function startup() {
       if (results.some(({ result }) => result.status === "fulfilled" && result.value !== null)) {
         await scheduleCanonicalCatalogSync();
       }
+      try { if (await refreshModelTypes(maxAgeMs)) await reworkStoredKinds(); }
+      catch { failed = true; console.error("[sources] The model types could not be read"); }
       return !failed;
     } catch {
       console.error("[catalog] Canonical sync failed");

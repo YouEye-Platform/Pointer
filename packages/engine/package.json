@@ -7,7 +7,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@bitkyc08/opencodex": "2.100.35"
+    "@bitkyc08/opencodex": "2.100.38"
   },
   "devDependencies": {
     "@types/bun": "1.3.14",

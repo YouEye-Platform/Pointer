@@ -58,7 +58,12 @@ const beta = model("model/beta", "Beta Human Name", [
   provider("provider-b", true, "beta"),
 ], 2);
 const gamma = model("model/gamma", "Gamma Human Name", [provider("provider-c", false, "gamma")], 3);
-const allModels = [alpha, beta, gamma];
+const speaker = { ...model("model/speaker", "Speaker Human Name", [provider("provider-a", true, "speaker")], 4), kind: "tts" };
+const finder = { ...model("model/finder", "Finder Human Name", [provider("provider-a", true, "finder")], 5), kind: "embedding" };
+/** The picker of one job asks for its kind; the Models page asks for none and gets the chat models of these tests. */
+type Listed = typeof alpha & { kind?: string; alsoKinds?: string[] };
+const allModels: Listed[] = [{ ...alpha, alsoKinds: ["decision"] }, beta, gamma];
+const jobModels: Listed[] = [speaker, finder];
 
 type Entry = {
   id: string;
@@ -86,6 +91,9 @@ type Entry = {
   outputPrice: string;
   contextWindow: number;
   maxOutput: number;
+  kind?: string; kinds?: string[]; modelKinds?: string[];
+  voice?: string | null; voices?: string[];
+  searchApps?: { instanceId: string; name: string; lastUsedAt: string }[];
 };
 
 type Group = {
@@ -95,6 +103,7 @@ type Group = {
   position: number;
   createdAt: string;
   entries: Entry[];
+  usedBy?: { instanceId: string; name: string }[];
 };
 
 function fixtureEntry(groupId: string, catalogModel = alpha, providerModelKey = alpha.providers[0].providerModelKey, providerAccountId?: string): Entry {
@@ -177,7 +186,9 @@ async function mockGroupsApi(page: Page) {
       const search = (url.searchParams.get("search") ?? "").toLowerCase();
       const pageNumber = Number(url.searchParams.get("page") ?? "1");
       const pageSize = Number(url.searchParams.get("pageSize") ?? "50");
-      const filtered = allModels.filter((item) => (availability !== "available" || item.available)
+      const kind = url.searchParams.get("kind");
+      const filtered = [...allModels, ...(kind ? jobModels : [])].filter((item) => (!kind || (item.kind ?? "chat") === kind || item.alsoKinds?.includes(kind))
+        && (availability !== "available" || item.available)
         && (!search || item.name.toLowerCase().includes(search)));
       const items = filtered.slice((pageNumber - 1) * pageSize, pageNumber * pageSize);
       return route.fulfill({
@@ -247,8 +258,9 @@ async function mockGroupsApi(page: Page) {
     if (reorder && request.method() === "PUT") {
       const id = decodeURIComponent(reorder[1]);
       const group = groups.find((candidate) => candidate.id === id)!;
-      const body = request.postDataJSON() as { entryIds: string[] };
-      group.entries = body.entryIds.map((entryId) => group.entries.find((entry) => entry.id === entryId)!);
+      const body = request.postDataJSON() as { entryIds: string[]; kind: string };
+      const moved = body.entryIds.map((entryId) => group.entries.find((entry) => entry.id === entryId)!);
+      group.entries = group.entries.map((entry) => (entry.kinds ?? ["chat"]).includes(body.kind) ? moved.shift()! : entry);
       applyRoles(group);
       mutations.push({ method: "PUT", path: url.pathname, body });
       return route.fulfill({ json: { updated: true, entryIds: body.entryIds } });
@@ -257,10 +269,12 @@ async function mockGroupsApi(page: Page) {
     if (entries && request.method() === "POST") {
       const id = decodeURIComponent(entries[1]);
       const group = groups.find((candidate) => candidate.id === id)!;
-      const body = request.postDataJSON() as { catalogEntityId: string; providerModelKey: string; providerAccountId?: string };
-      const catalogModel = allModels.find((candidate) => candidate.id === body.catalogEntityId)!;
-      const entry = fixtureEntry(id, catalogModel, body.providerModelKey, body.providerAccountId);
-      group.entries.push(entry);
+      const body = request.postDataJSON() as { catalogEntityId: string; providerModelKey: string; providerAccountId?: string; kind?: string };
+      const catalogModel = [...allModels, ...jobModels].find((candidate) => candidate.id === body.catalogEntityId)!;
+      const present = group.entries.find((candidate) => candidate.providerModelKey === body.providerModelKey);
+      const entry = present ?? fixtureEntry(id, catalogModel, body.providerModelKey, body.providerAccountId);
+      if (body.kind) entry.kinds = [...(present ? entry.kinds ?? ["chat"] : []), body.kind];
+      if (!present) group.entries.push(entry);
       applyRoles(group);
       mutations.push({ method: "POST", path: url.pathname, body });
       return route.fulfill({ status: 201, json: entry });
@@ -272,12 +286,14 @@ async function mockGroupsApi(page: Page) {
       const group = groups.find((candidate) => candidate.id === id)!;
       const entry = group.entries.find((candidate) => candidate.id === entryId)!;
       if (request.method() === "DELETE") {
-        group.entries = group.entries.filter((candidate) => candidate.id !== entryId);
+        const left = (entry.kinds ?? []).filter((kind) => kind !== url.searchParams.get("kind"));
+        if (left.length) entry.kinds = left; else group.entries = group.entries.filter((candidate) => candidate.id !== entryId);
         applyRoles(group);
-        mutations.push({ method: "DELETE", path: url.pathname, body: null });
+        mutations.push({ method: "DELETE", path: url.pathname + url.search, body: null });
         return route.fulfill({ json: { deleted: true } });
       }
-      const body = request.postDataJSON() as { providerModelKey?: string; providerAccountId?: string; alias?: string | null; enabled?: boolean };
+      const body = request.postDataJSON() as { providerModelKey?: string; providerAccountId?: string; alias?: string | null; enabled?: boolean; voice?: string | null };
+      if ("voice" in body) entry.voice = body.voice;
       if (body.providerModelKey) {
         const catalogModel = allModels.find((candidate) => candidate.id === entry.catalogEntityId)!;
         const providerRoute = catalogModel.providers.find((candidate) => candidate.providerModelKey === body.providerModelKey)!;
@@ -400,8 +416,8 @@ test("dedicated group page lists recommended models, searches, adds exact routes
   await expect(page).toHaveURL(/\/groups\/group%2Fsecondary$/);
   await expect(page.getByRole("heading", { name: "Secondary Picks" })).toBeVisible();
 
-  await page.getByRole("button", { name: "Add model" }).first().click();
-  const picker = page.getByRole("dialog", { name: "Add model" });
+  await page.getByRole("button", { name: "Add a model for Chat" }).click();
+  const picker = page.getByRole("dialog", { name: "Add a model for Chat" });
   const choices = picker.getByRole("button", { name: /Human Name/ });
   await expect(choices).toHaveCount(2);
   await expect(choices.nth(0)).toContainText("Alpha Human Name");
@@ -440,6 +456,81 @@ test("dedicated group page lists recommended models, searches, adds exact routes
   await page.getByRole("button", { name: "Set as default" }).click();
   await expect(page.getByText("Default group", { exact: true })).toBeVisible();
   expect(fixture.groups.find((group) => group.id === "group/secondary")?.isDefault).toBe(true);
+});
+
+test("a group is one list per job, each with its own order, voice and warning", async ({ page }) => {
+  const fixture = await mockGroupsApi(page);
+  const group = fixture.groups[0]!;
+  const add = (item: typeof speaker, extra: Partial<Entry>) => group.entries.push({ ...fixtureEntry(group.id, item, item.providers[0]!.providerModelKey), hiddenAliases: [], ...extra });
+  add(beta as typeof speaker, { kinds: ["chat"], modelKinds: ["chat"] });
+  add(speaker, { kinds: ["tts"], modelKinds: ["tts"], voice: null, voices: ["amber", "coral"] });
+  add(finder, { kinds: ["embedding"], modelKinds: ["embedding"], searchApps: [{ instanceId: "ins/notes", name: "Notes", lastUsedAt: generatedAt }] });
+  group.usedBy = [{ instanceId: "ins/notes", name: "Notes" }, { instanceId: "ins/photos", name: "Photos" }];
+  await page.goto("/groups/group%2Fdefault");
+
+  const list = (name: string) => page.getByRole("region", { name, exact: true });
+  await expect(page.getByRole("main").getByRole("heading", { level: 2 })).toHaveText(["Chat", "Text to speech", "Embeddings", "Routing choices"]);
+  await expect(page.getByRole("link", { name: "Notes" })).toHaveAttribute("href", "/instances/ins%2Fnotes");
+  await expect(list("Chat").getByRole("listitem").filter({ hasText: "First choice" })).toContainText("Alpha Human Name");
+  await expect(list("Embeddings")).toContainText("Search in Notes is built on it");
+
+  // Moving a chat model names the list it moves in.
+  await list("Chat").getByRole("button", { name: "Move Beta Human Name up" }).click();
+  await expect(list("Chat").getByRole("listitem").first()).toContainText("Beta Human Name");
+  const [alphaId, betaId] = ["entry-group/default-model-alpha", "entry-group/default-model-beta"];
+  expect(fixture.mutations.at(-1)?.body).toEqual({ entryIds: [betaId, alphaId], kind: "chat" });
+
+  await list("Text to speech").getByLabel("Voice").selectOption("coral");
+  await expect.poll(() => fixture.mutations.at(-1)?.body).toEqual({ voice: "coral" });
+
+  // A model that also makes decisions joins that list as the row it already is.
+  await page.getByRole("button", { name: "Add another job" }).click();
+  await page.getByRole("dialog", { name: "Add another job" }).getByRole("button", { name: /^Decisions/ }).click();
+  const picker = page.getByRole("dialog", { name: "Add a model for Decisions" });
+  await expect(picker.getByRole("button", { name: /Human Name/ })).toHaveCount(1);
+  await picker.getByRole("button", { name: /Alpha Human Name/ }).click();
+  await page.getByRole("dialog", { name: /^Choose provider/ }).getByRole("button", { name: "Add to group" }).click();
+  await expect(list("Decisions")).toContainText("Also in Chat");
+  expect(fixture.mutations.at(-1)?.body).toMatchObject({ catalogEntityId: "model/alpha", kind: "decision" });
+
+  // Its alias is one, shown in both lists: leaving the other field untouched never brings an old one back.
+  const aliasIn = (name: string) => list(name).getByRole("listitem").filter({ hasText: "alpha" }).getByLabel("Alias");
+  for (const alias of ["First alias", "Second alias"]) {
+    await aliasIn("Chat").fill(alias);
+    await aliasIn("Chat").press("Tab");
+    await expect(aliasIn("Decisions")).toHaveValue(alias);
+    await aliasIn("Decisions").focus();
+    await aliasIn("Decisions").blur();
+  }
+  await expect(aliasIn("Chat")).toHaveValue("Second alias");
+  expect(fixture.mutations.at(-1)?.body).toEqual({ alias: "Second alias" });
+  await aliasIn("Chat").fill("");
+  await aliasIn("Chat").press("Tab");
+  await expect(aliasIn("Decisions")).toHaveValue("");
+
+  // Out of one list, it stays in the other.
+  await list("Decisions").getByRole("button", { name: "Remove Alpha Human Name" }).click();
+  await expect(page.getByRole("dialog")).toContainText("stays in the group's other lists");
+  await page.getByRole("dialog").getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(list("Decisions")).toHaveCount(0);
+  await expect(list("Chat")).toContainText("Alpha Human Name");
+
+  // The search an app built goes with its model: say whose.
+  await list("Embeddings").getByRole("button", { name: "Remove Finder Human Name" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Notes built a search on this model");
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+  await expect(list("Embeddings")).toContainText("Finder Human Name");
+});
+
+test("the model picker shows its list when the answer comes at once", async ({ page }) => {
+  await mockGroupsApi(page);
+  await page.goto("/groups/group%2Fsecondary");
+  await page.getByRole("button", { name: "Add a model for Chat" }).click();
+  const choices = page.getByRole("dialog").getByRole("button", { name: /Human Name/ });
+  await expect(choices).toHaveCount(2);
+  // Longer than a search waits for the next key: the list used to be cleared then.
+  await page.waitForTimeout(500);
+  await expect(choices).toHaveCount(2);
 });
 
 test("star popover and group controls remain keyboard and mobile accessible", async ({ page }) => {

@@ -331,6 +331,8 @@ export interface components {
                  * @constant
                  */
                 appProviders?: "1";
+                /** @description The kinds of models requests can ask for (absent on an older Pointer, which serves chat) */
+                modelKinds?: components["schemas"]["ModelKind"][];
             };
             surfaces: {
                 /** @constant */
@@ -353,7 +355,23 @@ export interface components {
             linkedApplications: string[];
             /** @enum {unknown} */
             status: "empty" | "degraded" | "available";
+            jobs?: components["schemas"]["GroupJobs"];
         };
+        /**
+         * @description What a model does. A reader leaves out a kind it does not know.
+         * @enum {unknown}
+         */
+        ModelKind: "chat" | "image" | "speech" | "video" | "tts" | "embedding" | "rerank" | "decision";
+        /** @description What an app connected to the group gets, per kind of model (absent on an older Pointer). Only models that can answer now are here, in the group's order: the first is the one used. A kind without one is left out. */
+        GroupJobs: {
+            kind: components["schemas"]["ModelKind"];
+            models: {
+                /** @description Exactly what a request sends as its model */
+                model: string;
+                name: string;
+                provider: string;
+            }[];
+        }[];
         GroupList: {
             /** @constant */
             contractVersion: "1";
@@ -379,6 +397,7 @@ export interface components {
             modelCount: number;
             providerCount: number;
             unavailableRouteCount: number;
+            jobs?: components["schemas"]["GroupJobs"];
             historical?: boolean;
         };
         CredentialSummary: {

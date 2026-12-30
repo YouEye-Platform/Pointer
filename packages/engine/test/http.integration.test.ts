@@ -393,7 +393,7 @@ describe("pinned OpenCodex HTTP engine", () => {
     const scope = new ContinuationScope("fixture-secret", "owner", "app");
     const parameters = { type: "object", properties: { text: { type: "string" } }, required: ["text"] };
     const ask = (path: string, agent: string) => service.inference(path, { method: "POST",
-      headers: scope.requestHeaders(new Headers({ "content-type": "application/json", "user-agent": agent }), "request"),
+      headers: scope.requestHeaders(new Headers({ "content-type": "application/json", "user-agent": agent })),
       body: JSON.stringify(path === "/v1/messages"
         ? { model: "claude/claude-opus-5-6", max_tokens: 64, stream: true, messages: [{ role: "user", content: "hello" }],
           tools: [{ name: "answer", input_schema: parameters }], tool_choice: { type: "tool", name: "answer" } }
@@ -414,6 +414,84 @@ describe("pinned OpenCodex HTTP engine", () => {
       expect(sent).toHaveLength(1);
       expect(sent[0].tool_choice?.type ?? "auto").toBe("auto");
     }
+  });
+
+  test("one conversation keeps one session at Command Code and OpenCode Go, also when only the body names it", async () => {
+    const seen: { host: string; session: string | null }[] = [];
+    let failOnce = false;
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+      const host = req.headers.get("x-fixture-host")!;
+      if (req.method !== "POST") return Response.json({ object: "list", data: [{ id: "fixture-model", object: "model" }] });
+      seen.push({ host, session: req.headers.get(host === "api.commandcode.ai" ? "commandcode-session-id" : "x-opencode-session") });
+      await req.text();
+      if (failOnce) { failOnce = false; return Response.json({ error: { message: "try again" } }, { status: 503, headers: { "retry-after": "0" } }); }
+      const chunk = (delta: object, finish_reason: string | null) => `data: ${JSON.stringify({ id: "chatcmpl-fixture", object: "chat.completion.chunk",
+        created: 1, model: "fixture-model", choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
+      return new Response(chunk({ role: "assistant", content: "answer" }, null) + chunk({}, "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+    } });
+    servers.push(server);
+    const root = await mkdtemp(join(tmpdir(), "pointer-engine-test-")); roots.push(root);
+    // Both providers are known by their real addresses, so the engine runs with those two hosts answered here.
+    const redirect = join(root, "redirect.ts"), command = join(root, "bun-with-redirect");
+    await writeFile(redirect, `const real = globalThis.fetch;
+globalThis.fetch = Object.assign((input: any, init?: any) => {
+  const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+  if (!["api.commandcode.ai", "opencode.ai"].includes(url.hostname)) return real(input, init);
+  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+  headers.set("x-fixture-host", url.hostname);
+  const target = "http://127.0.0.1:${server.port}" + url.pathname;
+  return input instanceof Request ? real(new Request(target, new Request(input, { ...init, headers }))) : real(target, { ...init, headers });
+}, real);\n`);
+    await writeFile(command, `#!/bin/sh\nexec '${process.execPath}' --preload '${redirect}' "$@"\n`, { mode: 0o700 });
+    const bun = process.execPath;
+    let service: EngineProcess;
+    try {
+      process.execPath = command;
+      service = await EngineProcess.start(join(root, "state"), { defaultProvider: "command", providers: {
+        command: { adapter: "openai-chat", baseUrl: "https://api.commandcode.ai/provider/v1", apiKey: "fixture-command", models: ["fixture-model"] },
+        "opencode-go": { adapter: "openai-chat", baseUrl: "https://opencode.ai/zen/go/v1", apiKey: "fixture-go", models: ["fixture-model", "second-model"] },
+      } });
+    } finally { process.execPath = bun; }
+    engines.push(service);
+    const scope = new ContinuationScope("fixture-secret", "owner", "app");
+    /** The sessions the provider saw for one request. */
+    const sessions = async (provider: string, path: string, body: Record<string, unknown>, headers: Record<string, string> = {}) => {
+      seen.length = 0;
+      const response = await service.inference("/v1" + path, { method: "POST", signal: AbortSignal.timeout(15000),
+        headers: scope.requestHeaders(new Headers({ "content-type": "application/json", ...headers }), path, body),
+        body: JSON.stringify({ model: `${provider}/fixture-model`, stream: true, ...body }) });
+      expect([response.status, await response.text()]).toEqual([200, expect.stringContaining("answer")]);
+      expect(seen.length).toBeGreaterThan(0);
+      return [...new Set(seen.map(row => row.session))];
+    };
+    const messages = (content: string) => ({ messages: [{ role: "user", content }] });
+    for (const provider of ["command", "opencode-go"]) {
+      const chat = async (content: string, key?: string, headers?: Record<string, string>) =>
+        await sessions(provider, "/chat/completions", { ...messages(content), ...(key ? { prompt_cache_key: key } : {}) }, headers);
+      const first = await chat("first", "chat-1");
+      expect(first).toEqual([expect.stringMatching(/^\S{16,}$/)]);
+      expect(await chat("second", "chat-1")).toEqual(first);
+      expect(await chat("first", "chat-2")).not.toEqual(first);
+      const input = (content: string) => sessions(provider, "/responses", { input: content, prompt_cache_key: "chat-1" });
+      expect(await input("first")).toEqual(await input("second"));
+      const claude = (content: string, turn: string) => sessions(provider, "/messages", { ...messages(content), max_tokens: 64,
+        metadata: { user_id: JSON.stringify({ session_id: "s-1", tk: turn }) } });
+      expect(await claude("first", "turn-1")).toEqual(await claude("second", "turn-2"));
+      // A header, as before; and with nothing that names a conversation each request has a session of its own.
+      expect(await chat("first", undefined, { "x-opencode-session": "crew" })).toEqual(await chat("second", "chat-1", { "x-opencode-session": "crew" }));
+      const alone = await chat("alone");
+      expect(alone).toEqual([expect.stringMatching(/^\S{16,}$/)]);
+      expect(await chat("alone")).not.toEqual(alone);
+    }
+    // A model group that goes on to its next entry stays in that turn's session.
+    const group = await service.management("/api/combos", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({
+      id: "fixture-group", combo: { strategy: "failover", targets: ["fixture-model", "second-model"].map(model => ({ provider: "opencode-go", model })) } }) });
+    expect(group.status).toBe(200);
+    await group.text();
+    failOnce = true;
+    const turn = await sessions("combo", "/chat/completions", { ...messages("again"), model: "combo/fixture-group" });
+    expect(seen.length).toBe(2);
+    expect(turn).toEqual([expect.stringMatching(/^\S{16,}$/)]);
   });
 
   test("provider errors stay failures and cancelled streams release the upstream", async () => {
